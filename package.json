@@ -25,7 +25,8 @@
     "migration:generate": "npm run typeorm -- migration:generate",
     "migration:create": "typeorm-ts-node-commonjs migration:create",
     "seed:super-admin": "ts-node src/identity/features/seed-super-admin/seed-super-admin.cli.ts",
-    "seed:super-admin:prod": "node dist/identity/features/seed-super-admin/seed-super-admin.cli.js"
+    "seed:super-admin:prod": "node dist/identity/features/seed-super-admin/seed-super-admin.cli.js",
+    "seed:catalog": "ts-node src/catalog/infra/seed/seed-catalog-demo.cli.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
