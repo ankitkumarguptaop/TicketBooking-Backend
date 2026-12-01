@@ -17,8 +17,8 @@ const ADVISORY_LOCK_KEY = 7_340_001;
  * Deletes identity rows that no longer do anything:
  *  - sessions dead (revoked or expired) for more than SESSION_RETENTION_DAYS
  *    (default 30; kept that long for "where was I signed in" support questions)
- *  - verification / reset codes expired more than 7 days ago
  *  - outbox rows published more than OUTBOX_RETENTION_DAYS ago (default 7)
+ * (Verification / reset codes live in Redis and expire on their own.)
  *
  * Runs every HOUSEKEEPING_INTERVAL_MINUTES (default 360). With several API
  * instances, a Postgres advisory lock lets only one of them do a run.
@@ -33,7 +33,6 @@ export class IdentityHousekeeping
   private readonly logger = new Logger(IdentityHousekeeping.name);
   private readonly intervalMs: number;
   private readonly sessionRetentionMs: number;
-  private readonly codeRetentionMs = 7 * DAY_MS;
   private readonly outboxRetentionMs: number;
   private timers: NodeJS.Timeout[] = [];
 
@@ -77,7 +76,6 @@ export class IdentityHousekeeping
         const sessionsBefore = new Date(
           now.getTime() - this.sessionRetentionMs,
         );
-        const codesBefore = new Date(now.getTime() - this.codeRetentionMs);
         const outboxBefore = new Date(now.getTime() - this.outboxRetentionMs);
 
         // "Dead since" = the earliest of revoked, idle-expired, absolute-expired.
@@ -86,18 +84,12 @@ export class IdentityHousekeeping
             WHERE LEAST(COALESCE(revoked_at, 'infinity'), idle_expires_at, absolute_expires_at) < $1`,
           [sessionsBefore],
         );
-        const [, codes] = await manager.query<[unknown, number]>(
-          `DELETE FROM identity.verification_codes WHERE expires_at < $1`,
-          [codesBefore],
-        );
         const [, outbox] = await manager.query<[unknown, number]>(
           `DELETE FROM identity.outbox WHERE published_at < $1`,
           [outboxBefore],
         );
 
-        this.logger.log(
-          `Deleted ${sessions} sessions, ${codes} codes, ${outbox} outbox rows`,
-        );
+        this.logger.log(`Deleted ${sessions} sessions, ${outbox} outbox rows`);
       });
     } catch (err) {
       this.logger.error('Housekeeping run failed', err);

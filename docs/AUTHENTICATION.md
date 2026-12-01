@@ -727,7 +727,6 @@ the transaction and the registry stay. Other contexts get their own
 | Table | Deleted when | Why keep them at all |
 |---|---|---|
 | `user_sessions` | dead (revoked, idle- or absolute-expired) for more than `SESSION_RETENTION_DAYS` (30) | "Where was I signed in last week?" support questions |
-| `verification_codes` | expired more than 7 days ago | Brief audit of code attempts |
 | `outbox` | published more than `OUTBOX_RETENTION_DAYS` (7) ago | Debugging recent events |
 
 - **One instance at a time:** each run takes `pg_try_advisory_xact_lock`; an
@@ -1044,7 +1043,7 @@ SELECT id, event_type, occurred_at, attempts, last_error
 | Application | `queries/list-admin-access-requests/`, `list-admins/` + `ports/admin-access-read-model.port.ts` | Admin screens (flat reads) |
 | Infrastructure | `outbox/outbox-writer.ts`, `outbox/identity-event-registry.ts` | Events → `identity.outbox` inside the caller's transaction |
 | Infrastructure | `outbox/outbox-relay.service.ts` | Outbox → event bus (`FOR UPDATE SKIP LOCKED`) |
-| Infrastructure | `housekeeping/identity-housekeeping.service.ts` | Deletes dead sessions, old codes, old outbox rows |
+| Infrastructure | `housekeeping/identity-housekeeping.service.ts` | Deletes dead sessions, old outbox rows |
 | Presentation | `controllers/admin-access.controller.ts`, `admins.controller.ts` | Admin HTTP API |
 | Presentation | `cli/seed-super-admin.ts` | `npm run seed:super-admin` |
 | Wiring | `identity.module.ts` | JWT pinning, TTL config, port → adapter bindings |

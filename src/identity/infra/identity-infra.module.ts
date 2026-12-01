@@ -26,7 +26,7 @@ import { TypeOrmAdminAccessReadModel } from './repository/typeorm-admin-access.r
 import { TypeOrmAdminAccessRequestRepository } from './repository/typeorm-admin-access-request.repository';
 import { TypeOrmAuthSessionRepository } from './repository/typeorm-auth-session.repository';
 import { TypeOrmUserRepository } from './repository/typeorm-user.repository';
-import { TypeOrmVerificationCodeRepository } from './repository/typeorm-verification-code.repository';
+import { RedisVerificationCodeRepository } from './repository/redis-verification-code.repository';
 import { Argon2PasswordHasher } from './security/argon2-password-hasher.adapter';
 import { HmacOtpCodec } from './security/hmac-otp-codec.adapter';
 import { HmacRefreshTokenCodec } from './security/hmac-refresh-token-codec.adapter';
@@ -86,7 +86,7 @@ const PORTS = [
     },
     {
       provide: VERIFICATION_CODE_REPOSITORY,
-      useClass: TypeOrmVerificationCodeRepository,
+      useClass: RedisVerificationCodeRepository,
     },
     {
       provide: ADMIN_ACCESS_REQUEST_REPOSITORY,
