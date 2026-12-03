@@ -21,6 +21,10 @@ answers `401 AUTH_SESSION_REVOKED` if it is missing, someone else's, revoked
 or expired. A Server-Sent Events stream (`/auth/sessions/events`) pushes
 `session-revoked` to the affected device immediately.
 
+> Implementation since ADR 008: `JwtAccessTokenAuthenticator` loads
+> `auth_session` by `sid`; a missing, foreign, revoked or expired session makes
+> the request anonymous and `AuthenticationGuard` answers 401.
+
 ## Consequences
 - Logout, revoke-one, logout-all, password reset and admin demotion take
   effect on the very next request.

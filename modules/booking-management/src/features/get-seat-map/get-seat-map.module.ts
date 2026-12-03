@@ -1,0 +1,11 @@
+import { Module } from '@nestjs/common';
+import { GetSeatMapController } from './get-seat-map.controller';
+import { GetSeatMapHandler } from './get-seat-map.handler';
+import { ShowSeatRepository } from '../../infrastructure/repositories/show-seat.repository';
+import { ResourceManager } from 'modules/shared/infrastructure/http/transformers/resource-manager';
+
+@Module({
+  controllers: [GetSeatMapController],
+  providers: [GetSeatMapHandler, ShowSeatRepository, ResourceManager],
+})
+export class GetSeatMapModule {}

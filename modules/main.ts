@@ -1,0 +1,52 @@
+import { HttpAdapterHost, NestFactory } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
+import { ValidationPipe } from '@nestjs/common';
+import { ValidationError } from 'class-validator';
+import { json, urlencoded } from 'express';
+import cookieParser from 'cookie-parser';
+import Redis from 'ioredis';
+import { AppModule } from './app.module';
+import { REDIS_CLIENT } from './shared/infrastructure/redis/redis.module';
+import { AllExceptionsFilter } from './shared/infrastructure/http/exceptions/all-exception-filter';
+import { DtoValidation } from './shared/infrastructure/http/exceptions/exceptions';
+import { RedisIoAdapter } from './shared/infrastructure/websocket/redis-io.adapter';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  const configService = app.get(ConfigService);
+  const port = configService.get<number>('APP_PORT');
+
+  const { httpAdapter } = app.get(HttpAdapterHost);
+
+  // Auth cookies are sent cross-origin, so CORS must name the frontend.
+  app.enableCors({
+    origin: configService.get<string>('FRONTEND_URL', 'http://localhost:5173'),
+    credentials: true,
+  });
+  app.use(cookieParser());
+  app.use(json({ limit: '1mb' }));
+  app.use(urlencoded({ extended: true, limit: '1mb' }));
+
+  // Socket.IO across instances: rooms are shared through Redis.
+  const redisIoAdapter = new RedisIoAdapter(
+    app,
+    configService.get<string>('FRONTEND_URL', 'http://localhost:5173'),
+  );
+  redisIoAdapter.connectToRedis(app.get<Redis>(REDIS_CLIENT));
+  app.useWebSocketAdapter(redisIoAdapter);
+
+  app.useGlobalFilters(new AllExceptionsFilter(httpAdapter));
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      exceptionFactory: (errors: ValidationError[]) => {
+        return new DtoValidation(errors);
+      },
+    }),
+  );
+
+  app.enableShutdownHooks();
+  await app.listen(port ?? 3000);
+}
+bootstrap();

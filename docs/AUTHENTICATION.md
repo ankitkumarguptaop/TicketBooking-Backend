@@ -1,6 +1,6 @@
 # Authentication & Authorization — How It Works
 
-> A learning guide to the `identity` context: login, access tokens, refresh-token
+> A learning guide to the `identity-and-access-management` module: login, access tokens, refresh-token
 > rotation, logout, multi-device sessions, roles (USER / ADMIN / SUPER_ADMIN)
 > with admins by approval, and how identity's events leave through a
 > transactional outbox. It covers **what** happens, **why** it was designed
@@ -80,7 +80,7 @@ logout(R3)  ──► session revoked, cookies cleared
 
 | Term | Meaning here |
 |---|---|
-| **Session** | One login on one device. A row in `identity.user_sessions`. Also called a *refresh-token family*. |
+| **Session** | One login on one device. A row in `identity_access_management.auth_session`. Also called a *refresh-token family*. |
 | **Rotation** | Every refresh replaces the refresh token with a new one; the old one stops working. |
 | **Reuse** | A refresh token that was already rotated away is presented again. Only possible if a copy exists, so it signals theft. |
 | **Revocation** | Marking a session dead (`revoked_at`, `revoked_reason`). Permanent. |
@@ -88,7 +88,7 @@ logout(R3)  ──► session revoked, cookies cleared
 | **`sub`** | JWT claim: the user id. |
 | **`sid`** | JWT claim: the session id. Links an access token to the device login that produced it. |
 | **`jti`** | JWT claim: a unique id per access token (handy in logs; would key a denylist if one were ever needed). |
-| **Outbox** | The `identity.outbox` table: events are written there in the same transaction as the change that raised them, then published (§15). |
+| **Outbox** | The `outbox_message` table: events are written there in the same transaction as the change that raised them, then published (§15). |
 | **Super admin** | The one `SUPER_ADMIN` account, created by the seed script. It approves admins (§14). |
 | **Authentication** | *Who are you?* (valid token) |
 | **Authorization** | *Are you allowed to do this?* (role, ownership) |
@@ -101,7 +101,7 @@ logout(R3)  ──► session revoked, cookies cleared
 |---|---|---|
 | Access token | `access_token` cookie: `httpOnly`, `Secure`, `SameSite=Lax`, `Path=/` | JavaScript cannot read it, so XSS can't steal it. Sent automatically by the browser. |
 | Refresh token | `refresh_token` cookie: `httpOnly`, `Secure`, `SameSite=Strict`, `Path=/auth` | Never sent on ordinary API calls, so it can't leak from them; never sent cross-site. |
-| Refresh token (server side) | `identity.user_sessions.token_hash`, as `HMAC-SHA256(pepper, token)` | Needed for rotation and revocation. A DB leak gives nothing usable. |
+| Refresh token (server side) | `identity_access_management.auth_session.token_hash`, as `HMAC-SHA256(pepper, token)` | Needed for rotation and revocation. A DB leak gives nothing usable. |
 | Pepper, JWT secret | Environment variables | Never in the DB or the repo, so a DB dump alone is not enough. |
 | User profile | Login response body → frontend state (Redux) | Display data, not a credential. |
 | Auth data in Booking, Payment, Catalog… | **Nothing** | They only keep `user_id` as a plain uuid. They trust `sub` from a verified token. |
@@ -148,7 +148,7 @@ On verification (`JwtModule.verifyOptions`) we **pin**:
 
 - The **session id** lets the server find the row with a primary-key lookup.
 - The **secret** is 256 bits from `crypto.randomBytes`. Guessing it is impossible.
-- The DB stores `HMAC-SHA256(pepper, "<sessionId>.<secret>")`:
+- The DB stores `HMAC-SHA256(pepper, "<session_uuid>.<secret>")`:
   - The token itself is **never stored**.
   - Including the session id in the MAC input means a secret can't be moved to another session.
 - `parse()` strictly validates the format (uuid + exactly 43 base64url chars, length ≤ 100) and returns `null` on anything else, so garbage never reaches the DB.
@@ -158,7 +158,7 @@ On verification (`JwtModule.verifyOptions`) we **pin**:
 ## 5. The session model (one row per device)
 
 ```
-identity.user_sessions
+identity_access_management.auth_session
 ┌──────────────────────┬──────────────────────────────────────────────┐
 │ id                   │ uuid, also the first half of the refresh token │
 │ user_id              │ uuid                                           │
@@ -190,14 +190,14 @@ Two devices = two rows = two independent token chains:
 - "Log out everywhere" revokes S1 and S2.
 
 All of these rules live in the **`AuthSession` aggregate**
-(`src/identity/domain/session/auth-session.aggregate.ts`), not in handlers or
+(`modules/identity-and-access-management/src/domain/auth-session/auth-session.ts`), not in handlers or
 controllers.
 
 ---
 
 ## 6. Flow: Login
 
-`POST /auth/login` `{ email, password, deviceName? }`
+`POST /auth/login` `{ email, password, device_name? }`
 
 ```mermaid
 sequenceDiagram
@@ -207,23 +207,23 @@ sequenceDiagram
     participant H as LoginUserHandler
     participant U as UserRepository
     participant S as AuthSessionRepository
-    B->>C: POST /auth/login {email, password, deviceName}
+    B->>C: POST /auth/login {email, password, device_name}
     C->>H: LoginUserCommand(email, password, device{UA, IP, name})
     H->>U: findByEmail
     alt user not found
         H->>H: argon2.verify(dummyHash) (equal timing)
-        H-->>B: 401 IDENTITY_INVALID_CREDENTIALS
+        H-->>B: 401 INVALID_CREDENTIALS
     else wrong password
-        H-->>B: 401 IDENTITY_INVALID_CREDENTIALS (same message)
+        H-->>B: 401 INVALID_CREDENTIALS (same message)
     else right password, email not verified
-        H-->>B: 403 IDENTITY_EMAIL_NOT_VERIFIED + verification cookie
+        H-->>B: 403 EMAIL_NOT_VERIFIED + verification cookie
     end
-    H->>H: sessionId = uuid(), refresh = codec.generate(sessionId)
+    H->>H: session_uuid = uuid(), refresh = codec.generate(session_uuid)
     H->>H: AuthSession.start(..., tokenHash = refresh.hash)
     H->>S: save: INSERT session + SessionStarted into outbox (one transaction)
     H->>H: sign access JWT {sub, email, role, sid, jti}
     H-->>C: { user, tokens }
-    C->>B: Set-Cookie access_token, refresh_token (Path=/auth)<br/>body: { user, accessTokenExpiresAt }
+    C->>B: Set-Cookie access_token, refresh_token (Path=/auth)<br/>body: { user, access_token_expires_at }
 ```
 
 Key points:
@@ -251,44 +251,44 @@ Example: `GET /users/me`
 sequenceDiagram
     autonumber
     participant B as Browser
-    participant G as JwtAuthGuard
-    participant DB as user_sessions
+    participant M as AuthenticationMiddleware
+    participant A as JwtAccessTokenAuthenticator
+    participant DB as auth_session
+    participant G as AuthenticationGuard
     participant H as Handler
-    B->>G: GET /users/me (Cookie: access_token=…)
-    G->>G: token from cookie (or Authorization: Bearer)
-    G->>G: verify signature, alg=HS256, iss, aud, exp
-    alt no token
-        G-->>B: 401 AUTH_TOKEN_MISSING
-    else expired
-        G-->>B: 401 AUTH_TOKEN_EXPIRED  (client: refresh then retry)
-    else bad signature / wrong iss/aud / missing sub,sid,role
-        G-->>B: 401 AUTH_TOKEN_INVALID
+    B->>M: GET /users/me (Cookie: access_token=…)
+    M->>M: token from cookie (or Authorization: Bearer)
+    M->>A: authenticate(token)
+    A->>A: verify signature, alg=HS256, iss, aud, exp; need sub, sid, role
+    A->>DB: findOne({ uuid: sid })
+    alt bad/expired token, or session missing, someone else's, revoked or expired
+        A-->>M: null → request is anonymous
+    else ok
+        A-->>M: { user_uuid, email, role, session_uuid } → request.user
     end
-    G->>DB: findById(sid)  (primary key)
-    alt missing, other user's, revoked or expired
-        G-->>B: 401 AUTH_SESSION_REVOKED  (client: refresh fails too → sign in)
+    M->>G: route has @UseGuards(AuthenticationGuard)
+    alt anonymous
+        G-->>B: 401 AUTHENTICATION_REQUIRED  (client: refresh, then retry once)
     end
-    G->>H: request.user = {sub, email, role, sid}
+    G->>H: @CurrentUser() = request.user
     H-->>B: 200
 ```
 
-- **One database call: the session, by primary key.** A pure JWT check needs
-  no database, but then "sign out" can't reach a token that is already out
-  there. One indexed lookup per request buys instant logout, instant
-  "sign out that device", and instant demotion (§14). At this project's scale
-  it costs well under a millisecond. When it starts to matter, the same check
-  moves to Redis (`revoked:sid:<sid>`), still without touching Postgres.
+- **One database call: the session, by uuid (unique index).** A pure JWT check
+  needs no database, but then "sign out" can't reach a token that is already
+  out there. One indexed lookup per request buys instant logout, instant
+  "sign out that device", and instant demotion (§14). When it starts to
+  matter, the same check moves to Redis (`revoked:sid:<sid>`).
+- The middleware runs on every route (`AppModule.configure`) and never
+  throws: public routes simply see an anonymous request. Only
+  `AuthenticationGuard` turns "anonymous" into a 401.
+- Every failure is the same `401 AUTHENTICATION_REQUIRED`: the client always
+  tries one refresh; if that fails too (`SESSION_REVOKED`, `SESSION_EXPIRED`,
+  `INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSE_DETECTED`) the user signs in again.
 - The role is still read from the token, not the database, so a promotion
   shows up at the next refresh (≤ 15 min). Demotions are instant because they
   revoke sessions.
-- The guard copies only known claims into `request.user`, so extra claims in a
-  token are ignored.
-- The access cookie deliberately lives **longer** than the JWT inside it
-  (until the refresh token expires). If the cookie disappeared exactly at
-  `exp`, the browser would send nothing and the API could only say
-  `AUTH_TOKEN_MISSING`. Keeping it lets the API say `AUTH_TOKEN_EXPIRED`, which
-  is the client's signal to refresh. An expired JWT is worthless, so keeping
-  it around costs nothing.
+- Only known claims are copied into `request.user`, so extra claims are ignored.
 - Bearer header support exists for non-browser clients and tests. Browsers use
   the cookie.
 
@@ -301,12 +301,12 @@ three different questions with three different answerers:
 
 | Question | Answered by | How |
 |---|---|---|
-| Is this a real, unexpired token? | `JwtAuthGuard` | Signature + claims |
+| Is this a real, unexpired token? | `AuthenticationMiddleware` + `AuthenticationGuard` | Signature + claims |
 | Is this person an ADMIN? | `RolesGuard` + `@Roles(UserRole.ADMIN)` | `role` claim, **ranked**: `SUPER_ADMIN` passes an `ADMIN` check |
-| Does this person own booking 8841 / session S1? | **The owning context's handler/aggregate** | Compare `sub` with the resource's `userId` |
+| Does this person own booking 8841 / session S1? | **The owning context's handler/aggregate** | Compare `sub` with the resource's `user_uuid` |
 
 ```ts
-@UseGuards(JwtAuthGuard, RolesGuard)   // order matters: authenticate first
+@UseGuards(AuthenticationGuard, RolesGuard)   // order matters: authenticate first
 @Roles(UserRole.ADMIN)
 @Post('movies')
 createMovie(...) {}
@@ -320,8 +320,8 @@ one is enough. Routes for approving admins use `@Roles(UserRole.SUPER_ADMIN)`.
 
 ```ts
 // RevokeSessionHandler
-if (!session || !session.belongsTo(command.userId)) {
-  throw new SessionNotFoundError(command.sessionId);   // 404, not 403
+if (!session?.belongsTo(command.user_uuid)) {
+  throw new SessionNotFound();   // 404, not 403
 }
 ```
 
@@ -336,7 +336,7 @@ are **rebuilt from the database** at every refresh.
 
 - **Promotion** (request approved): takes effect at the user's next refresh,
   at most 15 minutes later. The app can call `POST /auth/refresh` right away.
-- **Demotion** (`DELETE /admins/:userId`): instant. `AdminRoleRevoked` is
+- **Demotion** (`DELETE /admins/:user_uuid`): instant. `AdminRoleRevoked` is
   handled by ending every session of that user (`ROLE_CHANGED`), and the guard
   checks the session on every request, so the old ADMIN token stops working
   at once.
@@ -362,8 +362,8 @@ sequenceDiagram
     participant DB as Postgres
     B->>C: POST /auth/refresh (Cookie: refresh_token=S1.R1)
     C->>H: RefreshSessionCommand(raw cookie)
-    H->>H: codec.parse → {sessionId:S1, hash(R1)} or null → 401
-    H->>S: findById(S1) → null → 401
+    H->>H: codec.parse → {session_uuid:S1, hash(R1)} or null → 401
+    H->>S: findByUuid(S1) → null → 401
     H->>H: load user (gone → revoke USER_GONE, 401)
     H->>H: next = codec.generate(S1) → R2
     H->>H: session.rotate(presented=hash(R1), next=hash(R2))
@@ -381,12 +381,12 @@ sequenceDiagram
 
 | Situation | Domain outcome | HTTP |
 |---|---|---|
-| No cookie / garbage cookie | `InvalidRefreshTokenError` | 401 `IDENTITY_INVALID_REFRESH_TOKEN` |
+| No cookie / garbage cookie | `InvalidRefreshToken` | 401 `INVALID_REFRESH_TOKEN` |
 | Unknown session id | `InvalidRefreshTokenError` | 401 |
-| Session revoked | `SessionRevokedError` | 401 `IDENTITY_SESSION_REVOKED` |
-| Idle or absolute expiry passed | `SessionExpiredError` | 401 `IDENTITY_SESSION_EXPIRED` |
-| Old token replayed | session **revoked**, `RefreshTokenReuseDetectedError` | 401 `IDENTITY_REFRESH_TOKEN_REUSED` |
-| Lost the optimistic-lock race | session **revoked** | 401 `IDENTITY_REFRESH_TOKEN_REUSED` |
+| Session revoked | `SessionRevoked` | 401 `SESSION_REVOKED` |
+| Idle or absolute expiry passed | `SessionExpired` | 401 `SESSION_EXPIRED` |
+| Old token replayed | session **revoked**, `RefreshTokenReuseDetected` | 401 `REFRESH_TOKEN_REUSE_DETECTED` |
+| Lost the optimistic-lock race | session **revoked** | 401 `REFRESH_TOKEN_REUSE_DETECTED` |
 
 All of these return the same human message ("Session is no longer valid,
 please sign in again"), and on **any** failure the controller **clears both
@@ -447,13 +447,13 @@ both would issue a new token, creating two valid chains from one token.
 The repository uses **optimistic locking (compare-and-swap)**:
 
 ```sql
-UPDATE identity.user_sessions
+UPDATE identity_access_management.auth_session
    SET token_hash = $new, …, version = 5
  WHERE id = $S1 AND version = 4;     -- only one UPDATE can match
 ```
 
 - The winner updates 1 row and gets R2.
-- The loser updates **0 rows** → `ConcurrentSessionUpdateError` → the handler
+- The loser updates **0 rows** → MikroORM's `OptimisticLockError` → the handler
   reloads the session, calls `markCompromised()` (revokes it), returns 401.
 
 **Trade-off:** two legitimate browser tabs refreshing at the same instant will
@@ -478,7 +478,7 @@ sequenceDiagram
     B->>C: POST /auth/logout (Cookie: refresh_token=S1.Rn)
     C->>H: LogoutCommand(raw cookie)
     H->>H: parse → null? return silently
-    H->>H: findById → null? return silently
+    H->>H: findByUuid → null? return silently
     H->>H: session.logout(hash)<br/>matches → LOGOUT<br/>stale → REUSE_DETECTED
     C->>B: 204 + clear both cookies (always, in finally)
 ```
@@ -515,7 +515,7 @@ button. (Password reset already signs out every session by itself, and
 ### 12.4 Logout reaches the access token too
 
 Because the guard checks the session on every request (§7), a revoked
-session's access token is rejected **at once** with `AUTH_SESSION_REVOKED`,
+session's access token is rejected **at once** (401 `AUTHENTICATION_REQUIRED`),
 even though the JWT itself hasn't expired. Devices that keep
 `GET /auth/sessions/events` (Server-Sent Events) open are told immediately
 with a `session-revoked` event instead of on their next call.
@@ -577,7 +577,7 @@ npm run seed:super-admin
 - The database allows **one** super admin: a unique index on a constant,
   limited to `role = 'SUPER_ADMIN'` (`uq_users_single_super_admin`).
 - Its role can't be changed: `grantAdminRole` / `revokeAdminRole` throw
-  `IDENTITY_SUPER_ADMIN_ROLE_IMMUTABLE`.
+  `SUPER_ADMIN_ROLE_IMMUTABLE`.
 
 ### 14.2 Becoming an admin
 
@@ -611,16 +611,16 @@ PENDING ──approve──▶ APPROVED
 Rules (in `AdminAccessRequest`):
 
 - Only a `USER` with a **verified email** may submit
-  (`IDENTITY_NOT_ELIGIBLE_FOR_ADMIN_ACCESS`).
+  (`NOT_ELIGIBLE_FOR_ADMIN_ACCESS`).
 - Reason is 10-500 characters; the super admin's note is optional, ≤ 500.
 - **One PENDING request per user**: checked by the handler for a friendly
   error, and enforced by a partial unique index
   (`uq_admin_access_requests_one_pending`) when two submits race.
 - Only PENDING requests change; every decision is final
-  (`IDENTITY_ADMIN_ACCESS_REQUEST_NOT_PENDING`).
+  (`ADMIN_ACCESS_REQUEST_NOT_PENDING`).
 - Only the requester cancels; someone else's request answers **404**, like sessions.
 - Two super-admin tabs deciding at once: optimistic lock on `version`,
-  the loser gets `IDENTITY_CONCURRENT_ADMIN_ACCESS_UPDATE`.
+  the loser gets `CONCURRENT_UPDATE` (409).
 - Who may *decide* is a presentation rule (`@Roles(UserRole.SUPER_ADMIN)`),
   because the domain has no idea who is calling.
 
@@ -632,7 +632,7 @@ that event. The outbox guarantees the event isn't lost (§15), and
 
 ### 14.3 Removing an admin
 
-`DELETE /admins/:userId` (super admin only): `user.revokeAdminRole()` →
+`DELETE /admins/:user_uuid` (super admin only): `user.revokeAdminRole()` →
 `AdminRoleRevoked` → `EndSessionsOnAdminRoleRevokedHandler` revokes every
 session with `ROLE_CHANGED`. Because the guard checks the session on every
 request, the old ADMIN token stops working at once, and open
@@ -650,91 +650,89 @@ again as a `USER`, and may ask again later.
 | `POST /admin-access-requests/:id/approve` | SUPER_ADMIN | Approve, optional note |
 | `POST /admin-access-requests/:id/reject` | SUPER_ADMIN | Reject, optional note |
 | `GET /admins` | SUPER_ADMIN | Admins and the super admin, with `adminSince` |
-| `DELETE /admins/:userId` | SUPER_ADMIN | Demote to USER and end their sessions |
+| `DELETE /admins/:user_uuid` | SUPER_ADMIN | Demote to USER and end their sessions |
 
 ---
 
-## 15. Events: the transactional outbox
+## 15. Events: outbox → RabbitMQ → inbox
 
 **Problem.** "Save, then publish" has a gap: if the process dies (or publish
 fails) after the commit, the state changed but the event never went out. For
 admins that would mean an approved request whose user never becomes ADMIN.
 
-**Fix.** Every repository `save()` does both writes in **one** transaction:
+**Fix (ADR 009).** The handler stores the aggregate's events in the module's
+`outbox_message` table inside the **same** `@Transactional()` as the change:
 
 ```ts
-await manager.transaction(async (m) => {
-  await m.update(AuthSessionOrmEntity, { id, version }, changes);   // the aggregate
-  await appendToOutbox(m, session.pullDomainEvents());             // its events
-});
-outboxRelay.nudge();                                                // publish soon
+@Transactional()
+private async persist(request: AdminAccessRequest) {
+  await this.adminAccessRequestRepository.save(request);                       // the aggregate
+  await this.outboxMessageRepository.storeOutboxMessages(request.getMessages()); // its events
+}
 ```
 
 ```
-identity.outbox
-┌──────────────┬───────────────────────────────────────────────┐
-│ id           │ the event's own eventId (consumers dedupe on it) │
-│ event_type   │ registry name, e.g. "SessionRevoked"             │
-│ payload      │ jsonb: the event's fields                        │
-│ occurred_at  │                                                  │
-│ published_at │ NULL until the relay has handed it on            │
-│ attempts     │ failed publishes; the relay stops after 10       │
-│ last_error   │                                                  │
-└──────────────┴───────────────────────────────────────────────┘
+identity_access_management.outbox_message
+┌──────────────┬──────────────────────────────────────────────────────┐
+│ id           │ serial, the relay's order                             │
+│ message_id   │ uuid, unique; the consumer's inbox dedupes on it      │
+│ type         │ e.g. "ticket-booking.admin_access_approved"           │
+│ body         │ json: the event's getBody()                           │
+│ exchange     │ from the MessageDestinationRegistry                   │
+│ routing_key  │ "ticket-booking.identity-and-access-management.events"│
+│ status       │ 0 = pending, 1 = sent (with sent_at)                  │
+└──────────────┴──────────────────────────────────────────────────────┘
 ```
 
-**The relay** (`OutboxRelay`) reads unpublished rows oldest first with
-`SELECT … FOR UPDATE SKIP LOCKED`, rebuilds each event, publishes it to the
-event bus and stamps `published_at`, all in one transaction. It runs when a
-repository nudges it (so the session-revoked SSE stays instant) and every
-`OUTBOX_POLL_INTERVAL_MS` as a safety net. `SKIP LOCKED` lets several API
-instances share the work without publishing a row twice at the same time.
+**The relay** is a CLI process:
+`npm run dispatch-messages -- --module identity-and-access-management --schema identity-and-access-management`.
+It reads pending rows oldest first, publishes each to the topic exchange and
+marks it sent.
 
-**Rebuilding events.** `identity-event-registry.ts` maps a stable name to
-each event class. On the way out the event is created from the class
-**prototype**, not the constructor, so it keeps its **original `eventId`** and
-`instanceof` / `@EventsHandler` routing still work. An event missing from the
-registry fails the save, so it can't be forgotten silently.
+**The consumer** is another CLI process:
+`npm run handle-messages -- --module identity-and-access-management --schema identity-and-access-management`.
+It reads the module's queue (bound to `ticket-booking.#`), stores each message
+in `inbox_message` (a unique message id, so a redelivered message is stored
+once), and runs the processor that `signature.types.service.ts` maps to its type:
 
-**Guarantee: at least once, not exactly once.** If the process dies after
-publishing but before the commit, the row is published again. So every
-consumer must be **idempotent**:
+| Event type | Processor → feature | Why a duplicate is harmless |
+|---|---|---|
+| `ticket-booking.admin_access_approved` | `grant-admin-role` | `grantAdminRole()` on an ADMIN does nothing |
+| `ticket-booking.admin_role_revoked` | `end-user-sessions` | `revoke()` on a revoked session does nothing |
+| `ticket-booking.session_revoked` | `notify-session-revoked` | Publishes to Redis; the SSE stream closes on the first notice |
 
-| Consumer | Why a duplicate is harmless |
-|---|---|
-| `GrantAdminRoleOnApprovalHandler` | `grantAdminRole()` on an ADMIN does nothing |
-| `EndSessionsOnAdminRoleRevokedHandler` | `revoke()` on a revoked session does nothing |
-| `SessionEventsController` (SSE) | Takes the first `SessionRevoked` and closes |
+A failing processor is retried immediately (`RABBITMQ_IMMEDIATE_RETRIES`), then
+through the delayed retry queue (`RABBITMQ_DELAYED_RETRIES`, TTL
+`RABBITMQ_RETRY_QUEUE_MESSAGE_TTL`), then parked in the error queue.
 
-Handlers have nothing to do with the transaction: application handlers only
-load, call the domain, and save.
+**Guarantee: at least once, not exactly once.** The relay can publish a row
+twice if it dies before marking it sent; the inbox and idempotent processors
+make that harmless.
 
-**Replaying an event** (e.g. after a handler logged an error): the handlers are
-idempotent, so it is safe to run
-`UPDATE identity.outbox SET published_at = NULL WHERE id = '<eventId>'`.
-
-In Phase 5 only the relay's publish step changes (to RabbitMQ); the table,
-the transaction and the registry stay. Other contexts get their own
-`<context>.outbox` table, as `docs/REQUIREMENTS.md` §5.1 requires.
+**Live "you were signed out" (SSE).** `notify-session-revoked` runs in the
+consumer process, so it publishes the notice on the Redis channel
+`identity:session-revoked`; every API instance with an open
+`GET /auth/sessions/events` stream is subscribed (`SessionEventsChannel`).
 
 ---
 
 ## 16. Housekeeping: deleting dead rows
 
-`IdentityHousekeeping` runs a minute after boot and then every
-`HOUSEKEEPING_INTERVAL_MINUTES` (default 6 h):
+A CLI command, run from cron (ADR 010):
+
+```bash
+npm run purge:expired-sessions -- --retention-days 30
+```
 
 | Table | Deleted when | Why keep them at all |
 |---|---|---|
-| `user_sessions` | dead (revoked, idle- or absolute-expired) for more than `SESSION_RETENTION_DAYS` (30) | "Where was I signed in last week?" support questions |
-| `outbox` | published more than `OUTBOX_RETENTION_DAYS` (7) ago | Debugging recent events |
+| `auth_session` | dead (revoked, idle- or absolute-expired) for more than `--retention-days` (30) | "Where was I signed in last week?" support questions |
 
-- **One instance at a time:** each run takes `pg_try_advisory_xact_lock`; an
-  instance that doesn't get the lock skips that run.
 - **Idempotent:** a missed or doubled run is harmless.
-- `HOUSEKEEPING_INTERVAL_MINUTES=0` turns it off (tests).
+- Verification codes live in Redis with a TTL, so they need no cleanup.
 - Admin-access requests are never deleted: they are the audit trail of who
   was given admin rights, by whom, and when.
+- Sent outbox rows and handled inbox rows are not cleaned up yet.
 
 ---
 
@@ -785,7 +783,7 @@ brute-force that even with a fast hash. A slow hash would only make every
 refresh slower. HMAC with a pepper adds: a DB dump without the env secret
 can't even be used to *test* a candidate token.
 
-### 17.6 `<sessionId>.<secret>` format
+### 17.6 `<session_uuid>.<secret>` format
 
 Lookup by primary key (O(1)) instead of searching by hash, and it enables
 reuse detection without a token-history table (§10).
@@ -861,14 +859,10 @@ These are known, deliberate deferrals, each with the fix that closes it.
 4. **No emails for security events yet.** `RefreshTokenReuseDetected`,
    `PasswordChanged`, `AdminAccessApproved/Rejected` are in the outbox, but
    the Notification context that would email the user doesn't exist yet.
-5. **In-process event consumers.** The outbox guarantees an event reaches the
-   bus at least once, but @nestjs/cqrs doesn't redeliver if a *handler*
-   throws. Identity's two handlers retry 3 times, are idempotent, and log the
-   replay SQL if they still fail. With RabbitMQ (Phase 3/5) consumers ack
-   messages, and this gap closes.
-6. **Session events (SSE) are in-memory.** With several API instances, a
-   `session-revoked` raised on one instance doesn't reach a stream open on
-   another. Fix: publish through Redis pub/sub (or RabbitMQ) first.
+5. **Two extra processes.** Events only move while `dispatch-messages` and
+   `handle-messages` run; if they are down, admin approvals and demotion
+   side effects wait (they are not lost).
+6. **Sent outbox / handled inbox rows are never deleted** yet.
 7. **`trust proxy` is not configured**, so behind a load balancer `req.ip` will
    be the proxy's IP. Set `app.set('trust proxy', 1)` in deployment.
 8. **The super admin can't be replaced through the API.** By design. To hand
@@ -877,7 +871,7 @@ These are known, deliberate deferrals, each with the fix that closes it.
 
 Closed since the first version of this guide: the access token surviving
 logout (§7, §12.4), never-deleted session rows (§16), the missing password
-reset, and events lost between save and publish (§15).
+reset, events lost between save and publish, and in-memory SSE notices (§15).
 
 ---
 
@@ -890,9 +884,8 @@ let refreshing: Promise<boolean> | null = null;
 async function baseQueryWithRefresh(args, api, extra) {
   let result = await rawBaseQuery(args, api, extra);   // credentials: 'include'
 
-  const code = result.error?.data?.code;
-  if (result.error?.status === 401 &&
-      (code === 'AUTH_TOKEN_EXPIRED' || code === 'AUTH_TOKEN_MISSING')) {
+  const code = result.error?.data?.type_constant;
+  if (result.error?.status === 401 && code === 'AUTHENTICATION_REQUIRED') {
     // ONE refresh for any number of parallel 401s
     refreshing ??= navigator.locks.request('auth-refresh', async () => {
       const r = await rawBaseQuery({ url: '/auth/refresh', method: 'POST' }, api, extra);
@@ -932,12 +925,12 @@ Rules:
 | `REFRESH_TOKEN_PEPPER` | — (required) | ≥ 32 chars. Changing it invalidates every refresh token. |
 | `REFRESH_TOKEN_IDLE_TTL_SECONDS` | `604800` (7d) | Sliding |
 | `SESSION_ABSOLUTE_TTL_SECONDS` | `2592000` (30d) | Must be ≥ idle |
+| `VERIFICATION_CODE_PEPPER` | — (required) | HMAC key for one-time codes |
 | `COOKIE_SECURE` | `true` unless set to `false` | `false` only for local `http://` |
 | `COOKIE_DOMAIN` | unset (host-only) | Set only if the frontend is on a sibling subdomain |
-| `OUTBOX_POLL_INTERVAL_MS` | `1000` | Relay safety-net poll; repositories also nudge it after each commit |
-| `HOUSEKEEPING_INTERVAL_MINUTES` | `360` | `0` disables the cleanup job |
-| `SESSION_RETENTION_DAYS` | `30` | Dead sessions kept this long, then deleted |
-| `OUTBOX_RETENTION_DAYS` | `7` | Published outbox rows kept this long |
+| `DB_IDENTITY_AND_ACCESS_MANAGEMENT_SCHEMA` | `identity_access_management` | This module's schema |
+| `RABBITMQ_IDENTITY_AND_ACCESS_MANAGEMENT_*` | see `.env.example` | Queue, binding key and retry queue of the consumer |
+| `MAIL_*` | see README | Verification and reset emails |
 | `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_FULL_NAME`, `SUPER_ADMIN_PHONE` | — | Read only by `npm run seed:super-admin`. Password 12-72 chars. |
 
 ---
@@ -951,7 +944,7 @@ JAR=$(mktemp)
 # login (stores both cookies in the jar)
 curl -i -c $JAR -X POST $API/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"ankit@example.com","password":"S3cure-pass","deviceName":"curl"}'
+  -d '{"email":"ankit@example.com","password":"S3cure-pass","device_name":"curl"}'
 
 # authenticated call (cookie sent automatically)
 curl -b $JAR $API/users/me
@@ -963,10 +956,10 @@ curl -b $JAR $API/auth/sessions
 OLD=$(grep refresh_token $JAR | awk '{print $7}')
 curl -i -b $JAR -c $JAR -X POST $API/auth/refresh
 
-# replay the OLD token → 401 IDENTITY_REFRESH_TOKEN_REUSED, session revoked
+# replay the OLD token → 401 REFRESH_TOKEN_REUSE_DETECTED, session revoked
 curl -i -X POST $API/auth/refresh --cookie "refresh_token=$OLD"
 
-# now even the NEW token fails → 401 IDENTITY_SESSION_REVOKED
+# now even the NEW token fails → 401 SESSION_REVOKED
 curl -i -b $JAR -X POST $API/auth/refresh
 
 # logout (always 204)
@@ -985,74 +978,70 @@ curl -b $JAR -X POST $API/admin-access-requests \
   -d '{"reason":"I manage the Koramangala screens"}'
 
 # 2. the super admin (its own cookie jar, $SA) sees the queue and approves
-curl -b $SA "$API/admin-access-requests?status=PENDING"
-curl -b $SA -X POST $API/admin-access-requests/<id>/approve \
+curl -b $SA "$API/admin-access-requests?status=pending"
+curl -b $SA -X POST $API/admin-access-requests/<request_uuid>/approve \
   -H 'Content-Type: application/json' -d '{"note":"Welcome"}'
 
 # 3. the user picks up the new role at the next refresh
 curl -b $JAR -c $JAR -X POST $API/auth/refresh
 
 # 4. demote: every session of that user ends at once
-curl -b $SA -X DELETE $API/admins/<userId>
+curl -b $SA -X DELETE $API/admins/<user_uuid>
 ```
 
 To inspect the database:
 
 ```sql
-SELECT id, device_name, revoked_reason, last_used_at, idle_expires_at, version
-  FROM identity.user_sessions
- WHERE user_id = '<uuid>'
+SELECT uuid, device_name, revoked_reason, last_used_at, idle_expires_at, version
+  FROM identity_access_management.auth_session
+ WHERE user_uuid = '<uuid>'
  ORDER BY created_at DESC;
 
--- events waiting to be published (should be empty within a second)
-SELECT id, event_type, occurred_at, attempts, last_error
-  FROM identity.outbox
- WHERE published_at IS NULL
- ORDER BY occurred_at;
+-- events not yet published (dispatch-messages sends them)
+SELECT message_id, type, created_at
+  FROM identity_access_management.outbox_message
+ WHERE status = 0   -- pending
+ ORDER BY id;
 ```
 
 ---
 
 ## 23. Code map
 
+Paths are relative to `modules/identity-and-access-management/src/` unless they start with `shared/`.
+
 | Layer | File | Role |
 |---|---|---|
-| Domain | `domain/session/auth-session.aggregate.ts` | All session rules: start, rotate, logout, revoke, markCompromised, expiry |
-| Domain | `domain/session/session-lifetime.vo.ts` | Idle/absolute TTL value object |
-| Domain | `domain/session/session-revocation-reason.enum.ts` | Why a session ended |
-| Domain | `domain/session/auth-session.repository.ts` | Repository port (optimistic `save`) |
-| Domain | `domain/events/session-*.event.ts`, `refresh-token-reuse-detected.event.ts` | Domain events |
-| Domain | `shared/domain/constant-time-equals.ts` | Timing-safe compare, pure TS |
-| Application | `commands/login-user/` | Verify password, start session, issue tokens |
-| Application | `commands/refresh-session/` | Rotate, handle reuse and race |
-| Application | `commands/logout/`, `logout-all-sessions/`, `revoke-session/` | Ending sessions |
-| Application | `queries/list-my-sessions/` | "Where am I logged in" |
-| Application | `ports/refresh-token-codec.port.ts`, `access-token-issuer.port.ts` | Crypto behind interfaces |
-| Infrastructure | `security/hmac-refresh-token-codec.adapter.ts` | Token generate/parse/HMAC |
-| Infrastructure | `security/jwt-access-token-issuer.adapter.ts` | Sign JWT, compute `expiresAt` |
-| Infrastructure | `persistence/typeorm-auth-session.repository.ts` | Compare-and-swap `UPDATE … WHERE version = ?` |
-| Presentation | `cookies/auth-cookies.ts` | The only place that knows cookie names and flags |
-| Presentation | `guards/jwt-auth.guard.ts`, `roles.guard.ts` | Authentication and role authorization |
-| Presentation | `controllers/auth.controller.ts` | Thin HTTP adapter |
-| Domain | `domain/user-role.enum.ts` | The three roles and `roleSatisfies()` (ranking) |
-| Domain | `domain/user.aggregate.ts` | `createSuperAdmin`, `grantAdminRole`, `revokeAdminRole` |
-| Domain | `domain/admin-access/admin-access-request.aggregate.ts` | Request state machine: submit, approve, reject, cancel |
-| Application | `commands/*-admin-access-request/`, `revoke-admin-role/`, `seed-super-admin/` | Admin use cases |
-| Application | `event-handlers/grant-admin-role-on-approval.handler.ts` | Approved → user becomes ADMIN (own transaction) |
-| Application | `event-handlers/end-sessions-on-admin-role-revoked.handler.ts` | Demoted → every session ends |
-| Application | `queries/list-admin-access-requests/`, `list-admins/` + `ports/admin-access-read-model.port.ts` | Admin screens (flat reads) |
-| Infrastructure | `outbox/outbox-writer.ts`, `outbox/identity-event-registry.ts` | Events → `identity.outbox` inside the caller's transaction |
-| Infrastructure | `outbox/outbox-relay.service.ts` | Outbox → event bus (`FOR UPDATE SKIP LOCKED`) |
-| Infrastructure | `housekeeping/identity-housekeeping.service.ts` | Deletes dead sessions, old outbox rows |
-| Presentation | `controllers/admin-access.controller.ts`, `admins.controller.ts` | Admin HTTP API |
-| Presentation | `cli/seed-super-admin.ts` | `npm run seed:super-admin` |
-| Wiring | `identity.module.ts` | JWT pinning, TTL config, port → adapter bindings |
+| Domain | `domain/auth-session/auth-session.ts` | All session rules: start, rotate, logout, revoke, markCompromised, expiry |
+| Domain | `domain/auth-session/value-objects/session-lifetime.ts` | Idle/absolute TTL value object |
+| Domain | `domain/auth-session/enums/session-revocation-reason.enum.ts` | Why a session ended |
+| Domain | `domain/auth-session/events/*.event.ts` | `session_started`, `session_revoked`, `refresh_token_reuse_detected` |
+| Domain | `domain/user-account/user-account.ts` | `register`, `createSuperAdmin`, `grantAdminRole`, `revokeAdminRole`, `resetPassword` |
+| Domain | `domain/admin-access-request/admin-access-request.ts` | Request state machine: submit, approve, reject, cancel |
+| Domain | `domain/verification-code/verification-code.ts` | One-time code rules (stored in Redis) |
+| Domain | `domain/common/constant-time-equals.ts` | Timing-safe compare |
+| Domain | `domain/security/interfaces/*.interface.ts` | Ports: refresh-token codec, access-token issuer, password hasher, OTP codec |
+| Domain | `shared/domain/authentication/user-role.enum.ts` | The three roles and their ranking |
+| Features | `features/login-user-account/` | Verify password, start session, issue tokens |
+| Features | `features/refresh-session/` | Rotate, handle reuse and race |
+| Features | `features/logout/`, `logout-all-sessions/`, `revoke-session/`, `list-my-sessions/`, `stream-session-events/` | Sessions |
+| Features | `features/*-admin-access-request/`, `list-admin-access-requests/`, `list-admins/`, `revoke-admin-role/` | Admin use cases |
+| Features | `features/grant-admin-role/`, `end-user-sessions/`, `notify-session-revoked/` | Run by processors (consumer side) |
+| Features | `features/seed-super-admin/`, `purge-expired-sessions/` | nest-commander CLI commands |
+| Infrastructure | `infrastructure/security/hmac-refresh-token-codec.ts` | Token generate/parse/HMAC |
+| Infrastructure | `infrastructure/security/jwt-access-token-issuer.ts`, `jwt-access-token-authenticator.ts` | Sign JWT; verify JWT + session on every request |
+| Infrastructure | `infrastructure/database/entities/*.entity.ts`, `migrations/` | MikroORM mappings and schema |
+| Infrastructure | `infrastructure/repositories/*.repository.ts` | `EntityRepository` subclasses, outbox/inbox repositories |
+| Infrastructure | `infrastructure/http/cookies/auth-cookies.ts` | The only place that knows cookie names and flags |
+| Infrastructure | `infrastructure/http/exceptions/mapper.ts` | Domain exception → problem document (`type_constant`) |
+| Infrastructure | `infrastructure/processors/`, `message-bus/` | Event type → processor; event type → exchange/routing key |
+| Infrastructure | `infrastructure/messaging/session-events.channel.ts` | Redis pub/sub for the SSE stream |
+| Shared | `shared/infrastructure/http/guards/authentication.guard.ts`, `roles.guard.ts` | 401 for anonymous; 403 `INSUFFICIENT_ROLE` |
+| Shared | `shared/infrastructure/http/middlewares/` | `AuthenticationMiddleware` fills `request.user` |
 
-(Paths are relative to `src/identity/` unless they start with `shared/`.)
-
-Tests: none at the moment. The domain specs were removed; the aggregates
-(`AuthSession`, `User`, `VerificationCode`, `AdminAccessRequest`) are pure
-TypeScript and the first place to add them back.
+Tests: none in this module yet. The aggregates (`AuthSession`, `UserAccount`,
+`VerificationCode`, `AdminAccessRequest`) are the first place to add them,
+following `modules/booking-management/test/unit`.
 
 ---
 

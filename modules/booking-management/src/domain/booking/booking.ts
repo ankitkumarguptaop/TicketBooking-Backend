@@ -1,0 +1,244 @@
+import { randomUUID } from 'node:crypto';
+import { Collection } from '@mikro-orm/core';
+import { Command } from 'modules/shared/domain/common/command';
+import { Event } from 'modules/shared/domain/common/event';
+import { SocketEvent } from 'modules/shared/domain/common/socket-event';
+import { BookingSeat } from '../booking-seat/booking-seat';
+import { BookingStatus } from './enums/booking-status.enum';
+import { HoldReleaseReason } from './enums/hold-release-reason.enum';
+import { CreateBookingInterface } from './interfaces/booking';
+import {
+  BookingHoldExpired,
+  BookingNotCancellable,
+  InvalidBookingTransition,
+  SeatCountOutOfRange,
+  ShowNotBookable,
+} from './exceptions/exceptions';
+import { SeatsHeldEvent } from './events/seats-held.event';
+import { BookingConfirmedEvent } from './events/booking-confirmed.event';
+import { BookingCancelledEvent } from './events/booking-cancelled.event';
+import { BookingHoldReleasedEvent } from './events/booking-hold-released.event';
+import { SeatsChangedSocketEvent } from './socket-events/seats-changed.socket-event';
+import { ConvenienceFeePolicy } from './policies/convenience-fee-policy';
+import { RefundPolicy } from './policies/refund-policy';
+
+const MESSAGES = Symbol('messages');
+const SOCKET_EVENTS = Symbol('socket_events');
+
+/**
+ * A user's purchase of seats for one show.
+ *
+ *   pending ──confirm──▶ confirmed ──cancel──▶ cancelled
+ *      │
+ *      └──expire / abandon──▶ expired
+ *
+ * (failed, for a declined payment, arrives with the payment module.)
+ */
+export class Booking {
+  static readonly MAX_SEATS = 10;
+  static readonly HOLD_DURATION_MS = 10 * 60 * 1000;
+
+  [MESSAGES]: Array<Command | Event> = [];
+  [SOCKET_EVENTS]: Array<SocketEvent> = [];
+
+  private get messages(): Array<Command | Event> {
+    if (!this[MESSAGES]) this[MESSAGES] = [];
+    return this[MESSAGES];
+  }
+
+  private get socketEvents(): Array<SocketEvent> {
+    if (!this[SOCKET_EVENTS]) this[SOCKET_EVENTS] = [];
+    return this[SOCKET_EVENTS];
+  }
+
+  id: number;
+  uuid: string;
+  user_uuid: string;
+  /** Ticket details, copied from catalog-management when the booking was made. */
+  show_uuid: string;
+  show_starts_at: Date;
+  movie_uuid: string;
+  movie_title: string;
+  movie_poster_url: string | null;
+  movie_language: string | null;
+  movie_certificate: string | null;
+  theatre_name: string;
+  screen_name: string;
+  status: BookingStatus;
+  seats: Collection<BookingSeat>;
+  seat_count: number;
+  convenience_fee_minor: number;
+  /** Seat prices + convenience fee: what the user pays. */
+  total_amount_minor: number;
+  currency: string;
+  hold_expires_at: Date;
+  confirmed_at: Date | null;
+  cancelled_at: Date | null;
+  cancel_reason: string | null;
+  refund_amount_minor: number | null;
+  /** Optimistic lock: a hold-expiry run and a payment can't both win. */
+  version: number;
+  created_at: Date;
+  updated_at: Date;
+
+  /** Holds the seats for 10 minutes. The repository makes sure they were free. */
+  static create(params: CreateBookingInterface): Booking {
+    const { seats, show, now } = params;
+    if (seats.length < 1 || seats.length > Booking.MAX_SEATS) {
+      throw new SeatCountOutOfRange(Booking.MAX_SEATS);
+    }
+    if (show.show_starts_at.getTime() <= now.getTime()) {
+      throw new ShowNotBookable();
+    }
+
+    const subtotal = seats.reduce(
+      (sum, seat) => sum + seat.price_amount_minor,
+      0,
+    );
+    const fee = ConvenienceFeePolicy.feeFor(subtotal);
+
+    const booking = new Booking();
+    booking.uuid = randomUUID();
+    booking.user_uuid = params.user_uuid;
+    booking.show_uuid = show.show_uuid;
+    booking.show_starts_at = show.show_starts_at;
+    booking.movie_uuid = show.movie_uuid;
+    booking.movie_title = show.movie_title;
+    booking.movie_poster_url = show.movie_poster_url;
+    booking.movie_language = show.movie_language;
+    booking.movie_certificate = show.movie_certificate;
+    booking.theatre_name = show.theatre_name;
+    booking.screen_name = show.screen_name;
+    booking.status = BookingStatus.PENDING;
+    booking.seats = new Collection<BookingSeat>(booking);
+    seats.forEach((seat) => booking.seats.add(BookingSeat.of(booking, seat)));
+    booking.seat_count = seats.length;
+    booking.convenience_fee_minor = fee;
+    booking.total_amount_minor = subtotal + fee;
+    booking.currency = params.currency;
+    booking.hold_expires_at = new Date(
+      now.getTime() + Booking.HOLD_DURATION_MS,
+    );
+    booking.confirmed_at = null;
+    booking.cancelled_at = null;
+    booking.cancel_reason = null;
+    booking.refund_amount_minor = null;
+    booking.created_at = now;
+    booking.updated_at = now;
+
+    booking.messages.push(
+      new SeatsHeldEvent({
+        booking_uuid: booking.uuid,
+        show_uuid: booking.show_uuid,
+        show_seat_uuids: seats.map((seat) => seat.show_seat_uuid),
+        hold_expires_at: booking.hold_expires_at,
+        held_at: now,
+      }),
+    );
+    booking.socketEvents.push(new SeatsChangedSocketEvent(booking));
+    return booking;
+  }
+
+  /** Payment went through. Only within the hold window. */
+  confirm(now: Date): void {
+    this.assertStatus(BookingStatus.PENDING, 'confirmed');
+    if (this.isHoldOver(now)) throw new BookingHoldExpired();
+
+    this.status = BookingStatus.CONFIRMED;
+    this.confirmed_at = now;
+    this.updated_at = now;
+
+    this.messages.push(
+      new BookingConfirmedEvent({
+        booking_uuid: this.uuid,
+        user_uuid: this.user_uuid,
+        show_uuid: this.show_uuid,
+        total_amount_minor: this.total_amount_minor,
+        currency: this.currency,
+        confirmed_at: now,
+      }),
+    );
+    this.socketEvents.push(new SeatsChangedSocketEvent(this));
+  }
+
+  /** By the owner, before the show starts. RefundPolicy decides the amount. */
+  cancel(now: Date, reason: string | null = null): void {
+    this.assertStatus(BookingStatus.CONFIRMED, 'cancelled');
+    if (now.getTime() >= this.show_starts_at.getTime()) {
+      throw new BookingNotCancellable();
+    }
+
+    const refund = RefundPolicy.quote(
+      this.total_amount_minor,
+      this.show_starts_at,
+      now,
+    );
+    this.status = BookingStatus.CANCELLED;
+    this.cancelled_at = now;
+    this.cancel_reason = reason;
+    this.refund_amount_minor = refund.amount_minor;
+    this.updated_at = now;
+
+    this.messages.push(
+      new BookingCancelledEvent({
+        booking_uuid: this.uuid,
+        user_uuid: this.user_uuid,
+        refund_amount_minor: refund.amount_minor,
+        cancelled_at: now,
+      }),
+    );
+    this.socketEvents.push(new SeatsChangedSocketEvent(this));
+  }
+
+  /** The hold ran out without payment. */
+  expire(now: Date): void {
+    this.assertStatus(BookingStatus.PENDING, 'expired');
+    if (!this.isHoldOver(now)) {
+      throw new InvalidBookingTransition(this.status, 'expired yet');
+    }
+    this.release(now, HoldReleaseReason.EXPIRED);
+  }
+
+  /** The user started a new booking for the same show, or let the hold go. */
+  abandon(now: Date): void {
+    this.assertStatus(BookingStatus.PENDING, 'abandoned');
+    this.release(now, HoldReleaseReason.ABANDONED);
+  }
+
+  isHoldOver(now: Date): boolean {
+    return now.getTime() >= this.hold_expires_at.getTime();
+  }
+
+  belongsTo(user_uuid: string): boolean {
+    return this.user_uuid === user_uuid;
+  }
+
+  getMessages(): Array<Command | Event> {
+    return this[MESSAGES] || [];
+  }
+
+  getSocketEvents(): Array<SocketEvent> {
+    return this[SOCKET_EVENTS] || [];
+  }
+
+  private release(now: Date, reason: HoldReleaseReason): void {
+    this.status = BookingStatus.EXPIRED;
+    this.updated_at = now;
+
+    this.messages.push(
+      new BookingHoldReleasedEvent({
+        booking_uuid: this.uuid,
+        show_uuid: this.show_uuid,
+        reason,
+        released_at: now,
+      }),
+    );
+    this.socketEvents.push(new SeatsChangedSocketEvent(this));
+  }
+
+  private assertStatus(expected: BookingStatus, action: string): void {
+    if (this.status !== expected) {
+      throw new InvalidBookingTransition(this.status, action);
+    }
+  }
+}

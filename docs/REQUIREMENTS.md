@@ -15,7 +15,7 @@ Build one flow deeply — **hold seats → pay → confirm → notify** — as a
 3. **Write down every decision.** One short ADR per big choice (options, choice, cost). Target 8–10 ADRs in `docs/adr/`.
 
 ### Assumptions
-- Backend: NestJS + TypeScript (modules, DI, `@nestjs/cqrs`).
+- Backend: NestJS + TypeScript + MikroORM, modular monolith with one module per bounded context under `modules/` (layout in §7).
 - Frontend: Next.js for the user site and the admin panel.
 - ~10 weeks at 2–3 h/day (4‑week fallback in §10).
 
@@ -48,9 +48,9 @@ Build one flow deeply — **hold seats → pay → confirm → notify** — as a
 
 | Context | Type | Aggregate roots | Invariants | Events published |
 |---|---|---|---|---|
-| **Identity** | Generic | `User` | Email unique. Only admins reach admin APIs | `UserRegistered` |
-| **Catalog** | Supporting | `Movie`, `Theatre`, `Screen` (owns seat layout), `Show` | Runtime, language, certificate required before scheduling. Seat numbers unique within a screen. Layout with future shows cannot be deleted. Shows on one screen never overlap (incl. cleaning gap). Show needs a price per seat category | `MovieAdded`, `ScreenLayoutChanged`, `ShowScheduled`, `ShowCancelled` |
-| **Booking** | **Core** | `Booking`, `ShowSeat` | A seat for a show is sold at most once. Hold ends after 10 min. Booking confirmed only after payment. ≤ 10 seats per booking | `SeatsHeld`, `BookingConfirmed`, `BookingExpired`, `BookingCancelled`, `BookingRejected` |
+| **Identity and access management** | Generic | `UserAccount`, `AuthSession`, `AdminAccessRequest` | Email unique. Only admins reach admin APIs | `UserAccountRegistered`, `SessionRevoked`, `AdminAccessApproved`, … |
+| **Catalog management** | Supporting | `Movie`, `Theatre`, `Screen` (owns seat layout), `Show` | Runtime, language, certificate required before scheduling. Seat numbers unique within a screen. Layout with future shows cannot be deleted. Shows on one screen never overlap (incl. cleaning gap). Show needs a price per seat category | `MovieAdded`, `ScreenLayoutChanged`, `ShowScheduled`, `ShowCancelled` |
+| **Booking management** | **Core** | `Booking`, `ShowSeat` | A seat for a show is sold at most once. Hold ends after 10 min. Booking confirmed only after payment. ≤ 10 seats per booking | `SeatsHeld`, `BookingConfirmed`, `BookingHoldReleased`, `BookingCancelled`, `BookingRejected` |
 | **Payment** | Generic | `Payment` (owns refunds) | Booking charged once. Total refunds ≤ amount paid | `PaymentSucceeded`, `PaymentFailed`, `RefundProcessed` |
 | **Notification** | Generic | none (reacts only) | Each event sends at most one message | — |
 | **Review** | Supporting | `Review` | One review per user per movie; reviewer must have a confirmed booking for a finished show | `ReviewPosted` |
@@ -96,39 +96,40 @@ Two Next.js apps → one NestJS API gateway → 5 services sharing **one Postgre
 
 ### 5.1 Data ownership: one database, schema per context
 
-A single PostgreSQL database (`ticket_booking`) with one schema per bounded context. Each schema is owned by exactly one module/service.
+A single PostgreSQL database (`DB_DATABASE`) with one schema per bounded context. Each schema is owned by exactly one module, and its name comes from an env var (`DB_<MODULE>_SCHEMA`).
 
-| Schema | Owner module → service | Example tables |
+| Schema (default name) | Owner module | Tables |
 |---|---|---|
-| `identity` | identity → identity-service | `users`, `refresh_tokens` |
-| `catalog` | catalog → catalog-service | `movies`, `theatres`, `screens`, `seats`, `shows`, `show_prices`, `outbox` |
-| `booking` | booking → booking-service | `bookings`, `booking_seats`, `show_seats`, `outbox`, `processed_events`, `idempotency_keys` |
-| `payment` | payment → payment-service | `payments`, `refunds`, `outbox`, `processed_events`, `idempotency_keys` |
-| `notification` | notification → notification-service | `notifications`, `processed_events` |
-| `review` | review → catalog-service | `reviews`, `movie_ratings` |
+| `identity_access_management` | `identity-and-access-management` | `user_account`, `auth_session`, `admin_access_request`, `outbox_message`, `inbox_message` |
+| `catalog_management` | `catalog-management` | `movie`, `theatre`, `screen`, `seat`, `show`, `show_price` |
+| `booking_management` | `booking-management` | `booking`, `booking_seat`, `show_seat`, `idempotency_key`, `outbox_message`, `inbox_message` |
+| later | `payment-management`, `notification`, `review-management` | `payment`, `refund`, `notification`, `review`, … + their own outbox/inbox |
 
 Rules:
-- Every TypeORM entity declares its schema: `@Entity({ schema: 'booking', name: 'show_seats' })`.
-- **No cross-schema joins, foreign keys or queries.** Other contexts are referenced by id only (e.g. `show_seats.show_id` is a plain `uuid`, not an FK to `catalog.shows`). Data from another context arrives via events or an application port.
-- Each module owns its migrations, which only touch its own schema.
-- Outbox / `processed_events` / idempotency tables live inside each owning schema, so the state change and its event commit in the same transaction.
+- Every MikroORM `EntitySchema` declares its schema: `schema: process.env.DB_BOOKING_MANAGEMENT_SCHEMA`.
+- Every table has a hidden `id serial` primary key (used for FKs inside the schema) and a public `uuid` (the only id that leaves the module: API, events, other contexts).
+- **No cross-schema joins, foreign keys or queries.** Other contexts are referenced by uuid only (e.g. `show_seat.show_uuid` is a plain `uuid`, not an FK to `catalog_management.show`). Data from another context arrives via events or a narrow port (today: `ShowCatalog`, see `modules/shared/infrastructure/show-catalog`).
+- Each module owns its migrations (`modules/<module>/src/infrastructure/database/migrations`), which only touch its own schema; the first one creates the schema.
+- `outbox_message` / `inbox_message` / `idempotency_key` live inside each owning schema, so the state change and its event commit in the same transaction.
 - Optional hardening (Phase 5+): one DB role per service with `USAGE` only on its own schema, so a cross-schema read fails at the database.
-- Why (ADR): one database is cheaper to run and back up, while schemas keep the ownership boundaries visible and enforceable. Moving a schema to its own database later is a dump-and-restore, with no code changes beyond the connection string.
+- Why (ADR 001): one database is cheaper to run and back up, while schemas keep the ownership boundaries visible and enforceable. Moving a schema to its own database later is a dump-and-restore, with no code changes beyond the connection string.
 
 ### Tech stack
 
 | Area | Choice |
 |---|---|
-| Repo | Monorepo, pnpm workspaces + Turborepo (shared event contracts/types) |
+| Repo | One repo, one NestJS app (`modules/`); split into services in Phase 5 |
 | Frontend | Next.js App Router, TypeScript, Tailwind, TanStack Query |
 | Sync calls | REST; gRPC for one call as stretch |
-| Events | RabbitMQ |
-| Database | One PostgreSQL database, one schema per bounded context; TypeORM (entities + versioned migrations) |
+| Events | Transactional outbox → RabbitMQ topic exchange → inbox → processors (ADR 005) |
+| Database | One PostgreSQL database, one schema per bounded context; MikroORM (`EntitySchema` mappings, `@Transactional`, one migration per table) |
 | Cache / locks | Redis |
 | Delayed jobs | RabbitMQ delay queues: per-message TTL + dead-letter exchange (or the `rabbitmq_delayed_message_exchange` plugin) for hold expiry, reminders, email retries |
 | Realtime | Socket.IO + Redis adapter |
 | Payments | Stripe test mode behind `PaymentGateway` |
 | Search | Postgres full-text (OpenSearch stretch only) |
+| Errors | RFC 7807 problem documents (`http-problem-details`), one mapper per domain exception |
+| CLI | nest-commander (`seed:super-admin`, `expire:booking-holds`, `dispatch-messages`, `handle-messages`, …) |
 | Observability | pino JSON logs + correlation id, OpenTelemetry, Prometheus, Grafana |
 | Testing | Jest (domain), Testcontainers (DB), k6 (load) |
 | Delivery | Docker, GitHub Actions, Kubernetes (k3s / managed) |
@@ -158,13 +159,15 @@ Failure paths:
 - Payment succeeds after hold expired ⇒ Booking publishes `BookingRejected` ⇒ Payment refunds (compensating action).
 - Duplicate webhook ⇒ ignored.
 
-### 6.3 Transactional outbox
-Insert the event into an `outbox` table in the same DB transaction as the state change; a relay publishes to RabbitMQ and marks rows sent. At-least-once, never zero.
+### 6.3 Transactional outbox and inbox
+- **Outbox:** the handler calls `<Module>OutboxMessageRepository.storeOutboxMessages(aggregate.getMessages())` inside the same `@Transactional()` as the state change, so the event row and the change commit together.
+- **Relay:** `npm run dispatch-messages -- --module <module> --schema <module>` reads unsent rows, publishes each to the topic exchange (routing key from the module's `MessageDestination`), and marks it sent. At-least-once, never zero.
+- **Inbox:** `npm run handle-messages -- --module <module> …` consumes the module's queue, stores each message in `inbox_message` (unique message id ⇒ duplicates are dropped), then runs the processor registered for its type in `signature.types.service.ts`. Immediate retries, then delayed retries via a TTL retry queue, then the error queue.
 
 ### 6.4 Idempotency
-- `Idempotency-Key` header on create-booking and create-payment; store key + response; replay returns stored response.
-- Every event has a unique id; each consumer keeps `processed_events` and skips seen ids.
-- Unique constraint on `payment(booking_id)` for successful payments.
+- `Idempotency-Key` header on create-booking and create-payment (validated by `@IdempotencyKey()`); the `idempotency_key` table stores key + response; a replay returns the stored response. *(Table and header are in place; store/replay is still to be written.)*
+- Every event has a unique id; each consumer's `inbox_message` table skips seen ids.
+- Unique constraint on `payment(booking_uuid)` for successful payments.
 
 ### 6.5 Cancellation & refund
 `booking.cancel(now)` checks state, asks `RefundPolicy` for amount, raises `BookingCancelled`. Payment refunds via gateway; Booking frees seats; Notification emails user.
@@ -179,91 +182,52 @@ Insert the event into an `outbox` table in the same DB transaction as the state 
 
 ## 7. Low-level design rules
 
-Hexagonal / ports-and-adapters, dependencies point inward:
+Hexagonal / ports-and-adapters, dependencies point inward. Same layout in every module:
 
-src/
-├── <module>/                          e.g. booking/
-│   ├── domain/                        pure TS — no NestJS, TypeORM, Redis imports
-│   │   ├── booking.aggregate.ts
-│   │   ├── value-objects/
-│   │   ├── events/
-│   │   ├── policies/
-│   │   └── ports/                     interfaces the domain/features depend on
-│   │       ├── booking.repository.ts
-│   │       ├── seat-lock.port.ts
-│   │       └── event-publisher.port.ts
-│   │
-│   ├── infra/                         repositories + 3rd-party adapters (implements ports)
-│   │   ├── entities/
-│   │   │   ├── booking.orm-entity.ts
-│   │   │   └── outbox-message.orm-entity.ts   this context's outbox table
-│   │   ├── repository/
-│   │   │   ├── typeorm-booking.repository.ts
-│   │   │   └── typeorm-booking.read-model.ts
-│   │   ├── mappers/
-│   │   │   └── booking.mapper.ts         orm-entity <-> aggregate
-│   │   ├── migrations/                   this context's schema only
-│   │   ├── redis/
-│   │   │   └── redis-seat-lock.adapter.ts
-│   │   ├── messaging/                 outbox relay, consumers
-│   │   ├── payment-gateway/           e.g. razorpay/stripe client
-│   │   └── booking-infra.module.ts    binds ports → adapters, exports providers
-│   │
-│   ├── features/                      one NestJS module per use case
-│   │   ├── create-booking/
-│   │   │   ├── create-booking.controller.ts
-│   │   │   ├── create-booking.handler.ts     load → domain → save → publish
-│   │   │   ├── create-booking.dto.ts
-│   │   │   └── create-booking.module.ts
-│   │   ├── cancel-booking/
-│   │   │   └── ...
-│   │   ├── get-booking-details/              query feature (flat read model)
-│   │   │   ├── get-booking-details.controller.ts
-│   │   │   ├── get-booking-details.query.ts
-│   │   │   └── get-booking-details.module.ts
-│   │   └── seat-updates/                     websocket gateway feature
-│   │       ├── seat-updates.gateway.ts
-│   │       └── seat-updates.module.ts
-│   │
-│   └── booking.module.ts              service module: imports infra + all feature modules
-│
+```
+modules/
+├── <module>/                                  e.g. booking-management/
+│   ├── src/
+│   │   ├── domain/                            business rules; no NestJS, no SQL
+│   │   │   └── <aggregate>/                   e.g. booking/
+│   │   │       ├── booking.ts                 aggregate class (public snake_case fields, id + uuid)
+│   │   │       ├── enums/  events/  exceptions/  interfaces/  policies/  socket-events/
+│   │   ├── infrastructure/
+│   │   │   ├── database/
+│   │   │   │   ├── entities/                  MikroORM EntitySchema per aggregate (sets its schema)
+│   │   │   │   ├── types/                     enum <-> smallint column types
+│   │   │   │   ├── migrations/                one table per file; this schema only
+│   │   │   │   ├── seeders/
+│   │   │   │   └── migration.base.ts
+│   │   │   ├── repositories/                  EntityRepository subclasses, outbox/inbox repositories
+│   │   │   ├── http/
+│   │   │   │   ├── exceptions/                mapper.ts (one ErrorMapper per domain exception) + registry.ts
+│   │   │   │   ├── responses/  transformers/  decorators/
+│   │   │   ├── message-bus/
+│   │   │   │   ├── <module>.message-destination(.module).ts   event type -> exchange + routing key
+│   │   │   │   └── rabbitmq/{config,producer,consumer}/
+│   │   │   └── processors/                    one folder per consumed event + signature.types.service.ts
+│   │   ├── features/<use-case>/               vertical slice, one NestJS module each
+│   │   │   ├── <use-case>.controller.ts       HTTP only: build command/query, call handler, transform
+│   │   │   ├── <use-case>.command.ts | .query.ts
+│   │   │   ├── <use-case>.handler.ts          load -> domain -> save -> outbox (in @Transactional)
+│   │   │   ├── <use-case>.validator.ts        class-validator DTO (snake_case fields)
+│   │   │   └── <use-case>.module.ts
+│   │   └── <module>.module.ts                 imports every feature module
+│   └── test/unit/                             *.spec.ts + *.mother.ts (faker)
 ├── shared/
-│   ├── domain/                        base building blocks, pure TS
-│   │   ├── aggregate-root.ts
-│   │   ├── entity.ts
-│   │   ├── value-object.ts
-│   │   ├── domain-event.ts
-│   │   └── result.ts / errors.ts
-│   │
-│   ├── infra/
-│   │   ├── database/
-│   │   │   ├── typeorm.config.ts          typeOrmConfig(context | 'default')
-│   │   │   ├── data-source.ts             TypeORM CLI entry (DB_CONTEXT=<context>)
-│   │   │   ├── unit-of-work.ts
-│   │   │   └── database.module.ts
-│   │   ├── config/
-│   │   │   ├── env.schema.ts          (zod/joi validation)
-│   │   │   ├── app.config.ts
-│   │   │   └── config.module.ts
-│   │   ├── auth/                      JwtAuthGuard, RolesGuard, @CurrentUser, @Roles, AuthModule
-│   │   ├── http/                      DomainErrorFilter
-│   │   ├── redis/
-│   │   │   └── redis.module.ts
-│   │   └── messaging/                 generic helpers (withRetry); outbox tables stay per context
-│   │
-│   ├── features/                      cross-cutting feature modules
-│   │   └── health/
-│   │       ├── health.controller.ts
-│   │       └── health.module.ts
-│   │
-│   └── shared.module.ts               config, CQRS, database, error filter, health
-│
-├── app.module.ts                      imports SharedModule + each <module>.module.ts
+│   ├── domain/                                Event, Command, SocketEvent, OutboxMessage, InboxMessage, auth types
+│   └── infrastructure/                        database config, http (filters, guards, transformers, ResourceManager),
+│                                              message-bus (outbox relay, inbox handler, RabbitMQ), redis, websocket,
+│                                              mailer, cli-commands, show-catalog port
+├── app.module.ts
 └── main.ts
+```
 
-- **Rich domain model**: business rules live in aggregates, never set status from outside.
-- **Patterns**: State (status transitions), Strategy (refund policy, pricing), Factory, Repository (one per aggregate root), Adapter (Stripe, Redis, RabbitMQ, Mailer), Observer (domain events), light CQRS via `@nestjs/cqrs`.
-- **Error model**: domain errors mapped to HTTP status codes in one place (exception filter).
+- **Rich domain model**: business rules live in aggregates, never set status from outside. Aggregates record events with `getMessages()` and seat-map pushes with `getSocketEvents()`.
+- **Patterns**: State (status transitions), Strategy (refund policy, convenience fee), Factory (`Booking.create`), Repository (one per aggregate root), Adapter (Stripe, Redis, RabbitMQ, Mailer), Observer (domain events via outbox), Transformer (domain -> API response).
+- **Error model**: each domain exception has one `ErrorMapper` in the module's `http/exceptions/mapper.ts`; the global `AllExceptionsFilter` turns it into an RFC 7807 problem document with a `type_constant`.
+- **API casing**: snake_case everywhere (JSON bodies, query params, route params).
 
 ### LLD deliverables
 Class diagram (Booking context), state diagrams, ER diagram per service (indexes + constraints), Swagger per service, event catalogue (name, fields, publisher, consumers).

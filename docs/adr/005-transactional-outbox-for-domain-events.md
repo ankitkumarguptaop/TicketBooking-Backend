@@ -1,6 +1,6 @@
 # 005. Domain events leave through a transactional outbox
 
-- **Status:** Accepted
+- **Status:** Superseded by [009](009-outbox-and-inbox-over-rabbitmq.md)
 - **Date:** 2026-11-25
 - **Context:** identity (pattern for every context)
 

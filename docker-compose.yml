@@ -1,38 +1,94 @@
 services:
-  postgres:
-    image: postgres:17-alpine
+  backend:
+    container_name: ticket-booking-backend
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: base
+    command: npm run start:dev
+    env_file: .env
     environment:
-      POSTGRES_USER: ticket_booking
-      POSTGRES_PASSWORD: ticket_booking
-      POSTGRES_DB: ticket_booking
+      DB_HOST: database
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_DSN: amqp://rabbitmq:5672/
+      MAIL_HOST: mailpit
     ports:
-      - '5432:5432'
+      - ${APP_FORWARD_PORT:-4000}:${APP_PORT:-4000}
     volumes:
-      - postgres-data:/var/lib/postgresql/data
-      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U ticket_booking']
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - .:/app
+    networks:
+      - ticket_booking_network
+    depends_on:
+      - database
+      - redis
+      - rabbitmq
+      - mailpit
+    restart: on-failure
+    tty: true
+    stdin_open: true
+    expose:
+      - ${APP_PORT:-4000}
 
-  # OTPs now; seat holds, cache and rate limits later
+  database:
+    image: postgres:17-alpine
+    container_name: ticket-booking-db
+    restart: always
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_DATABASE:-ticket_booking}
+    ports:
+      - ${DB_FORWARD_PORT:-5432}:5432
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - ticket_booking_network
+
   redis:
     image: redis:7-alpine
+    container_name: ticket-booking-redis
+    restart: always
     ports:
-      - '6379:6379'
-    healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ${REDIS_FORWARD_PORT:-6379}:6379
+    networks:
+      - ticket_booking_network
 
-  # Catches every email the API sends. Inbox: http://localhost:8025
-  mailpit:
-    image: axllent/mailpit:v1.27
+  rabbitmq:
+    container_name: ticket-booking-rabbitmq
+    image: 'rabbitmq:4.1-management-alpine'
+    restart: always
     ports:
-      - '1025:1025' # SMTP
-      - '8025:8025' # web UI
+      - '${RABBITMQ_FORWARD_PORT:-5672}:5672'
+      - '${RABBITMQ_MANAGEMENT_FORWARD_PORT:-15672}:15672'
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USERNAME:-guest}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:-guest}
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq/
+      - rabbitmq_logs:/var/log/rabbitmq
+    networks:
+      - ticket_booking_network
+
+  mailpit:
+    container_name: ticket-booking-mailpit
+    image: axllent/mailpit
+    restart: unless-stopped
+    ports:
+      - '${MAIL_FORWARD_PORT:-1025}:1025'
+      - '${MAIL_WEB_UI_FORWARD_PORT:-8025}:8025'
+    volumes:
+      - mailpit_data:/data
+    environment:
+      MP_DATA_FILE: /data/mailpit.db
+    networks:
+      - ticket_booking_network
+
+networks:
+  ticket_booking_network:
+    name: ticket-booking-network
 
 volumes:
-  postgres-data:
+  pg_data: {}
+  rabbitmq: {}
+  rabbitmq_logs: {}
+  mailpit_data: {}

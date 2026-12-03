@@ -1,6 +1,6 @@
 # 001. Modular monolith first, one Postgres schema per bounded context
 
-- **Status:** Accepted
+- **Status:** Accepted (module and schema names amended by 008)
 - **Date:** 2026-11-25
 - **Context:** all
 

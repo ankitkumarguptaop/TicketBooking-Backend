@@ -1,6 +1,6 @@
 # 007. In-process timer for deleting dead identity rows
 
-- **Status:** Accepted
+- **Status:** Superseded by [010](010-scheduled-work-as-cli-commands.md)
 - **Date:** 2026-11-25
 - **Context:** identity
 
