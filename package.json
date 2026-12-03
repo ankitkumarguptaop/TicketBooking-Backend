@@ -26,6 +26,7 @@
     "undo": "npm run mikro-orm -- migration:down",
     "undo:all": "npm run mikro-orm -- migration:down --to 0",
     "seed:run": "npm run mikro-orm -- seeder:run",
+    "seed:demo": "npm run seed:run -- --contextName=identity-and-access-management && npm run seed:run -- --contextName=catalog-management",
     "seed:super-admin": "node dist/shared/infrastructure/cli-commands/command-handler seed:super-admin",
     "purge:expired-sessions": "node dist/shared/infrastructure/cli-commands/command-handler purge:expired-sessions",
     "expire:booking-holds": "node dist/shared/infrastructure/cli-commands/command-handler expire:booking-holds",

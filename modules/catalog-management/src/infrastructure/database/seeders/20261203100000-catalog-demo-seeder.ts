@@ -9,14 +9,23 @@ import { SeatCategoryType } from '../types/seat-category.type';
 import { ShowStatusType } from '../types/show-status.type';
 
 /**
- * Demo catalog for local development: 8 movies, 5 theatres, 11 screens and
- * 7 days of shows from today. Safe to run again: rows have fixed uuids and
- * existing ones are left alone. Refuses to run with NODE_ENV=production.
+ * Demo catalog for the user app (there is no admin side yet): 8 movies,
+ * 7 theatres in 6 cities, 15 screens with seat layouts, and 4 shows a day on
+ * every screen for SEED_SHOW_DAYS days from today (default 14), each with a
+ * price per seat category. Booking copies a show's seats in on its first
+ * seat-map read, so nothing else is needed to book.
+ *
+ * Safe to run again: rows have fixed uuids and existing ones are left alone,
+ * so a rerun only adds the days that are new. Run it again every week or so
+ * to keep shows bookable. Refuses to run with NODE_ENV=production.
  *
  *   npm run seed:run -- --contextName=catalog-management
  */
 const LOCAL_OFFSET = '+05:30'; // Asia/Kolkata, no DST
-const DAYS_AHEAD = 7;
+const DAYS_AHEAD = Math.min(
+  Math.max(Number(process.env.SEED_SHOW_DAYS) || 14, 1),
+  60,
+);
 const CLEANING_GAP_MINUTES = 20;
 const SHOW_SLOTS = ['10:00', '13:30', '17:00', '20:30'];
 
@@ -182,6 +191,26 @@ const THEATRES: DemoTheatre[] = [
     name: 'Reel Talkies: Kalyani Nagar',
     city: 'Pune',
     address: 'Nagar Road, Kalyani Nagar, Pune 411006',
+    screens: [
+      { name: 'Screen 1', layout: 'standard' },
+      { name: 'Screen 2', layout: 'compact' },
+    ],
+  },
+  {
+    key: 'hyderabad-banjara-hills',
+    name: 'Reel Talkies: Banjara Hills',
+    city: 'Hyderabad',
+    address: 'Road No. 1, Banjara Hills, Hyderabad 500034',
+    screens: [
+      { name: 'Screen 1', layout: 'premium' },
+      { name: 'Screen 2', layout: 'standard' },
+    ],
+  },
+  {
+    key: 'chennai-velachery',
+    name: 'Balcony Cinemas: Velachery',
+    city: 'Chennai',
+    address: 'Phoenix Marketcity, Velachery Main Road, Chennai 600042',
     screens: [
       { name: 'Screen 1', layout: 'standard' },
       { name: 'Screen 2', layout: 'compact' },
