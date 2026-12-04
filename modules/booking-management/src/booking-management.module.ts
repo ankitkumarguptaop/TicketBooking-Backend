@@ -8,6 +8,7 @@ import { CancelBookingModule } from './features/cancel-booking/cancel-booking.mo
 import { GetBookingModule } from './features/get-booking/get-booking.module';
 import { ListMyBookingsModule } from './features/list-my-bookings/list-my-bookings.module';
 import { GetSeatMapModule } from './features/get-seat-map/get-seat-map.module';
+import { GetShowCancellationModule } from './features/get-show-cancellation/get-show-cancellation.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { GetSeatMapModule } from './features/get-seat-map/get-seat-map.module';
     GetBookingModule,
     ListMyBookingsModule,
     GetSeatMapModule,
+    GetShowCancellationModule,
     BookingHoldExpiryModule,
   ],
 })

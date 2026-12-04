@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CatalogManagementMessageDestinationModule } from './infrastructure/message-bus/catalog-management.message-destination.module';
 import { GetMovieModule } from './features/get-movie/get-movie.module';
 import { ListMoviesModule } from './features/list-movies/list-movies.module';
 import { AddMovieModule } from './features/add-movie/add-movie.module';
@@ -20,6 +21,7 @@ import { CancelShowModule } from './features/cancel-show/cancel-show.module';
 
 @Module({
   imports: [
+    CatalogManagementMessageDestinationModule,
     GetMovieModule,
     ListMoviesModule,
     AddMovieModule,

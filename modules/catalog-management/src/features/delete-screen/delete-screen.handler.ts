@@ -1,18 +1,27 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { Transactional } from '@mikro-orm/core';
 import { DeleteScreenCommand } from './delete-screen.command';
+import { ScreenNotFound } from '../../domain/screen/exceptions/exceptions';
+import { ScreenRepository } from '../../infrastructure/repositories/screen.repository';
+import { ShowRepository } from '../../infrastructure/repositories/show.repository';
 
-/**
- * TODO(developer): delete a screen that has no shows.
- * Shape: load -> call the aggregate -> repository.save() ->
- * outboxMessageRepository.storeOutboxMessages(aggregate.getMessages()),
- * all inside @Transactional() (see identity-and-access-management).
- */
+/** Only a screen that never had a show; its seats go with it. */
 @Injectable()
 export class DeleteScreenHandler {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/require-await
-  async handle(command: DeleteScreenCommand): Promise<unknown> {
-    throw new NotImplementedException(
-      'delete-screen: the catalog domain is not written yet',
+  constructor(
+    private readonly screenRepository: ScreenRepository,
+    private readonly showRepository: ShowRepository,
+  ) {}
+
+  @Transactional()
+  async handle(command: DeleteScreenCommand): Promise<void> {
+    const screen = await this.screenRepository.findByUuid(command.screen_uuid);
+    if (!screen) throw new ScreenNotFound();
+
+    screen.assertDeletable(
+      await this.showRepository.hasAny({ screen_uuid: screen.uuid }),
     );
+
+    await this.screenRepository.delete(screen);
   }
 }

@@ -18,20 +18,20 @@ async function bootstrap() {
 
   const { httpAdapter } = app.get(HttpAdapterHost);
 
-  // Auth cookies are sent cross-origin, so CORS must name the frontend.
-  app.enableCors({
-    origin: configService.get<string>('FRONTEND_URL', 'http://localhost:5173'),
-    credentials: true,
-  });
+  // Auth cookies are sent cross-origin, so CORS must name every frontend
+  // (customer site and admin panel): FRONTEND_URL is a comma-separated list.
+  const frontendUrls = configService
+    .get<string>('FRONTEND_URL', 'http://localhost:5173')
+    .split(',')
+    .map((url) => url.trim())
+    .filter(Boolean);
+  app.enableCors({ origin: frontendUrls, credentials: true });
   app.use(cookieParser());
   app.use(json({ limit: '1mb' }));
   app.use(urlencoded({ extended: true, limit: '1mb' }));
 
   // Socket.IO across instances: rooms are shared through Redis.
-  const redisIoAdapter = new RedisIoAdapter(
-    app,
-    configService.get<string>('FRONTEND_URL', 'http://localhost:5173'),
-  );
+  const redisIoAdapter = new RedisIoAdapter(app, frontendUrls);
   redisIoAdapter.connectToRedis(app.get<Redis>(REDIS_CLIENT));
   app.useWebSocketAdapter(redisIoAdapter);
 

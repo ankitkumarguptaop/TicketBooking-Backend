@@ -1,25 +1,35 @@
 import { Event } from 'modules/shared/domain/common/event';
 import { appName } from '../../common/app-name';
+import { CancellationCause } from '../enums/cancellation-cause.enum';
 
-/** Payment refunds refund_amount_minor; the seats go back on sale. */
+export interface BookingCancelledPayload {
+  booking_uuid: string;
+  user_uuid: string;
+  show_uuid: string;
+  cause: CancellationCause;
+  refund_amount_minor: number;
+  currency: string;
+  cancelled_at: Date;
+}
+
+/** Payment refunds refund_amount_minor; the seats go back on sale (or are withdrawn with the show). */
 export class BookingCancelledEvent extends Event {
   type = 'ticket-booking.booking_cancelled';
 
-  constructor(payload: {
-    booking_uuid: string;
-    user_uuid: string;
-    refund_amount_minor: number;
-    cancelled_at: Date;
-  }) {
+  constructor(payload: BookingCancelledPayload) {
     super(payload, appName());
   }
 
   getBody() {
+    const payload = this.payload as BookingCancelledPayload;
     return {
-      booking_uuid: this.payload.booking_uuid,
-      user_uuid: this.payload.user_uuid,
-      refund_amount_minor: this.payload.refund_amount_minor,
-      cancelled_at: this.payload.cancelled_at,
+      booking_uuid: payload.booking_uuid,
+      user_uuid: payload.user_uuid,
+      show_uuid: payload.show_uuid,
+      cause: payload.cause,
+      refund_amount_minor: payload.refund_amount_minor,
+      currency: payload.currency,
+      cancelled_at: payload.cancelled_at,
     };
   }
 }

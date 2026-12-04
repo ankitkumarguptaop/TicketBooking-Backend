@@ -1,18 +1,44 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { Transactional } from '@mikro-orm/core';
 import { AddMovieCommand } from './add-movie.command';
+import { Movie } from '../../domain/movie/movie';
+import { MovieRepository } from '../../infrastructure/repositories/movie.repository';
+import {
+  MovieReadModel,
+  MovieRecord,
+} from '../../infrastructure/repositories/movie.read-model';
+import { CatalogManagementOutboxMessageRepository } from '../../infrastructure/repositories/outbox-message.repository';
 
-/**
- * TODO(developer): Movie.add(...) with a new uuid, then save.
- * Shape: load -> call the aggregate -> repository.save() ->
- * outboxMessageRepository.storeOutboxMessages(aggregate.getMessages()),
- * all inside @Transactional() (see identity-and-access-management).
- */
 @Injectable()
 export class AddMovieHandler {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/require-await
-  async handle(command: AddMovieCommand): Promise<unknown> {
-    throw new NotImplementedException(
-      'add-movie: the catalog domain is not written yet',
-    );
+  constructor(
+    private readonly movieRepository: MovieRepository,
+    private readonly movieReadModel: MovieReadModel,
+    private readonly outboxMessageRepository: CatalogManagementOutboxMessageRepository,
+  ) {}
+
+  async handle(command: AddMovieCommand): Promise<MovieRecord> {
+    const uuid = await this.add(command);
+    return (await this.movieReadModel.findByUuid(uuid))!;
+  }
+
+  @Transactional()
+  private async add(command: AddMovieCommand): Promise<string> {
+    const { payload } = command;
+    const movie = Movie.add({
+      title: payload.title,
+      description: payload.description ?? null,
+      genres: payload.genres ?? [],
+      language: payload.language ?? null,
+      runtime_minutes: payload.runtime_minutes ?? null,
+      certificate: payload.certificate ?? null,
+      release_date: payload.release_date ?? null,
+      poster_url: payload.poster_url ?? null,
+      now: new Date(),
+    });
+
+    await this.movieRepository.save(movie);
+    await this.outboxMessageRepository.storeOutboxMessages(movie.getMessages());
+    return movie.uuid;
   }
 }

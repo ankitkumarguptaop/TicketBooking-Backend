@@ -3,6 +3,7 @@ import { Transactional } from '@mikro-orm/core';
 import { CreateBookingCommand } from './create-booking.command';
 import { BookingRepository } from '../../infrastructure/repositories/booking.repository';
 import { ShowSeatRepository } from '../../infrastructure/repositories/show-seat.repository';
+import { BookableShowRepository } from '../../infrastructure/repositories/bookable-show.repository';
 import { BookingManagementOutboxMessageRepository } from '../../infrastructure/repositories/outbox-message.repository';
 import { Booking } from '../../domain/booking/booking';
 import {
@@ -30,6 +31,7 @@ export class CreateBookingHandler {
     @Inject(SHOW_CATALOG) private readonly showCatalog: ShowCatalog,
     private readonly bookingRepository: BookingRepository,
     private readonly showSeatRepository: ShowSeatRepository,
+    private readonly bookableShowRepository: BookableShowRepository,
     private readonly outboxMessageRepository: BookingManagementOutboxMessageRepository,
     private readonly socketIoEventBus: SocketIoEventBus,
   ) {}
@@ -52,6 +54,12 @@ export class CreateBookingHandler {
     const { show_uuid, show_seat_uuids } = command.payload;
     const now = new Date();
 
+    // booking's own copy decides first: cancelled (or started) -> no sale,
+    // even before catalog's read side or a late ShowScheduled says otherwise.
+    const bookable = await this.bookableShowRepository.findByUuid(show_uuid);
+    bookable?.assertBookable(now);
+
+    // Ticket details (movie title, theatre, ...) still come from the catalog port.
     const show = await this.showCatalog.findShowForBooking(show_uuid);
     if (!show || !show.is_scheduled) throw new ShowNotBookable();
 

@@ -16,5 +16,6 @@ supersedes it.
 | [008](008-mikro-orm-and-the-reference-module-layout.md) | MikroORM and one shared module layout for every context | Accepted |
 | [009](009-outbox-and-inbox-over-rabbitmq.md) | Outbox and inbox tables per context, relayed over RabbitMQ | Accepted |
 | [010](010-scheduled-work-as-cli-commands.md) | Scheduled work as CLI commands, with one in-app sweep for holds | Accepted |
+| [011](011-show-cancellation-as-a-choreographed-saga.md) | Cancel a show with a choreographed saga that fans out per booking | Proposed |
 
 Template: [000-template.md](000-template.md)

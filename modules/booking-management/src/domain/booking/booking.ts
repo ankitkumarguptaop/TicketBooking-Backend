@@ -18,6 +18,8 @@ import { SeatsHeldEvent } from './events/seats-held.event';
 import { BookingConfirmedEvent } from './events/booking-confirmed.event';
 import { BookingCancelledEvent } from './events/booking-cancelled.event';
 import { BookingHoldReleasedEvent } from './events/booking-hold-released.event';
+import { BookingRefundIncreasedEvent } from './events/booking-refund-increased.event';
+import { CancellationCause } from './enums/cancellation-cause.enum';
 import { SeatsChangedSocketEvent } from './socket-events/seats-changed.socket-event';
 import { ConvenienceFeePolicy } from './policies/convenience-fee-policy';
 import { RefundPolicy } from './policies/refund-policy';
@@ -28,9 +30,9 @@ const SOCKET_EVENTS = Symbol('socket_events');
 /**
  * A user's purchase of seats for one show.
  *
- *   pending ──confirm──▶ confirmed ──cancel──▶ cancelled
+ *   pending ──confirm──▶ confirmed ──cancel / cancelForShow──▶ cancelled
  *      │
- *      └──expire / abandon──▶ expired
+ *      └──expire / abandon / cancelForShow──▶ expired
  *
  * (failed, for a declined payment, arrives with the payment module.)
  */
@@ -183,11 +185,76 @@ export class Booking {
       new BookingCancelledEvent({
         booking_uuid: this.uuid,
         user_uuid: this.user_uuid,
+        show_uuid: this.show_uuid,
+        cause: CancellationCause.USER,
         refund_amount_minor: refund.amount_minor,
+        currency: this.currency,
         cancelled_at: now,
       }),
     );
     this.socketEvents.push(new SeatsChangedSocketEvent(this));
+  }
+
+  /**
+   * The cinema cancelled the show (show-cancellation saga). Unlike cancel():
+   * no RefundPolicy and no cutoff, everything paid comes back.
+   *
+   *   pending    -> expired, hold released, nothing was paid
+   *   confirmed  -> cancelled, full refund
+   *   cancelled by the owner with a partial refund -> refund topped up to the full amount
+   *   anything else (expired, failed, already fully refunded) -> nothing to do
+   *
+   * Idempotent: applying it twice changes nothing the second time, so a
+   * redelivered command can't refund twice.
+   */
+  cancelForShow(now: Date, reason: string | null): void {
+    switch (this.status) {
+      case BookingStatus.PENDING:
+        this.release(now, HoldReleaseReason.SHOW_CANCELLED);
+        return;
+
+      case BookingStatus.CONFIRMED:
+        this.status = BookingStatus.CANCELLED;
+        this.cancelled_at = now;
+        this.cancel_reason = reason;
+        this.refund_amount_minor = this.total_amount_minor;
+        this.updated_at = now;
+        this.messages.push(
+          new BookingCancelledEvent({
+            booking_uuid: this.uuid,
+            user_uuid: this.user_uuid,
+            show_uuid: this.show_uuid,
+            cause: CancellationCause.SHOW_CANCELLED,
+            refund_amount_minor: this.total_amount_minor,
+            currency: this.currency,
+            cancelled_at: now,
+          }),
+        );
+        return;
+
+      case BookingStatus.CANCELLED: {
+        const additional = this.total_amount_minor - this.refundedSoFar();
+        if (additional <= 0) return;
+
+        this.refund_amount_minor = this.total_amount_minor;
+        this.updated_at = now;
+        this.messages.push(
+          new BookingRefundIncreasedEvent({
+            booking_uuid: this.uuid,
+            user_uuid: this.user_uuid,
+            show_uuid: this.show_uuid,
+            additional_refund_minor: additional,
+            total_refund_minor: this.total_amount_minor,
+            currency: this.currency,
+            increased_at: now,
+          }),
+        );
+        return;
+      }
+
+      default:
+        return;
+    }
   }
 
   /** The hold ran out without payment. */
@@ -219,6 +286,10 @@ export class Booking {
 
   getSocketEvents(): Array<SocketEvent> {
     return this[SOCKET_EVENTS] || [];
+  }
+
+  private refundedSoFar(): number {
+    return this.refund_amount_minor ?? 0;
   }
 
   private release(now: Date, reason: HoldReleaseReason): void {

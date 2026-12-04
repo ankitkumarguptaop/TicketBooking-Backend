@@ -6,6 +6,7 @@ export class ShowSeatStatusType extends Type<ShowSeatStatus, number> {
     [ShowSeatStatus.AVAILABLE]: 1,
     [ShowSeatStatus.HELD]: 2,
     [ShowSeatStatus.BOOKED]: 3,
+    [ShowSeatStatus.WITHDRAWN]: 4,
   };
 
   convertToDatabaseValue(value: ShowSeatStatus): number {

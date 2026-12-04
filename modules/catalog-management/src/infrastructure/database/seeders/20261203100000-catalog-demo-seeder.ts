@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
 import { Seeder } from '@mikro-orm/seeder';
-import { EntityManager } from '@mikro-orm/postgresql';
+import { EntityManager, Knex } from '@mikro-orm/postgresql';
 import { MovieCertificate } from 'modules/catalog-management/src/domain/movie/enums/movie-certificate.enum';
 import { SeatCategory } from 'modules/catalog-management/src/domain/screen/enums/seat-category.enum';
 import { ShowStatus } from 'modules/catalog-management/src/domain/show/enums/show-status.enum';
 import { MovieCertificateType } from '../types/movie-certificate.type';
 import { SeatCategoryType } from '../types/seat-category.type';
 import { ShowStatusType } from '../types/show-status.type';
+import {
+  CATALOG_MANAGEMENT_EXCHANGE,
+  CATALOG_MANAGEMENT_ROUTING_KEY,
+} from '../../message-bus/catalog-management.message-destination';
 
 /**
  * Demo catalog for the user app (there is no admin side yet): 8 movies,
@@ -453,6 +457,107 @@ export class CatalogDemoSeeder extends Seeder {
           }
         }
       }
+
+      await queueShowScheduledMessages(trx, schema, now);
     });
   }
+}
+
+/**
+ * TESTING ONLY, goes away with this seeder. Writes a pending
+ * ticket-booking.show_scheduled outbox message for every upcoming scheduled
+ * show that has none yet, shaped like ShowScheduledEvent (the full seat + price snapshot), so
+ * `dispatch-messages --module catalog-management` publishes them and the
+ * booking consumer can create each show's seats. Covers shows from earlier
+ * runs too; a rerun adds nothing twice. In the real flow only
+ * Show.schedule() -> ScheduleShowHandler writes this message.
+ */
+const SHOW_SCHEDULED = 'ticket-booking.show_scheduled';
+
+/** smallint seat category -> its SeatCategory name, as the event carries it. */
+const CATEGORY_NAME_SQL = (column: string): string =>
+  `case ${column} ${Object.values(SeatCategory)
+    .map(
+      (category) =>
+        `when ${seatCategoryType.convertToDatabaseValue(category)} then '${category}'`,
+    )
+    .join(' ')} end`;
+
+async function queueShowScheduledMessages(
+  trx: Knex.Transaction,
+  schema: string,
+  now: Date,
+): Promise<void> {
+  const app_id = process.env.APP_NAME || 'ticket-booking';
+  const headers = { type: SHOW_SCHEDULED, content_type: 'application/json' };
+
+  await trx.raw(
+    `
+    insert into ??.outbox_message
+      (message_id, exchange, routing_key, type, headers, properties, body)
+    select
+      m.message_id, ?, ?, ?, ?::json,
+      json_build_object(
+        'messageId', m.message_id, 'type', ?::text, 'appId', ?::text,
+        'contentType', 'application/json', 'headers', ?::json
+      ),
+      json_build_object(
+        'uuid', m.message_id, 'fired_at', ?::timestamptz,
+        'show_uuid', m.uuid, 'movie_uuid', m.movie_uuid,
+        'screen_uuid', m.screen_uuid,
+        'starts_at', m.starts_at, 'ends_at', m.ends_at,
+        'currency', 'INR',
+        'prices', (
+          select coalesce(json_agg(json_build_object(
+                   'category', ${CATEGORY_NAME_SQL('sp.seat_category')},
+                   'amount_minor', sp.amount_minor
+                 ) order by sp.seat_category), '[]'::json)
+            from ??.show_price sp
+           where sp.show_uuid = m.uuid
+        ),
+        'seats', (
+          select coalesce(json_agg(json_build_object(
+                   'seat_uuid', se.uuid,
+                   'row', se.row_label,
+                   'number', se.seat_number,
+                   'category', ${CATEGORY_NAME_SQL('se.category')},
+                   'grid_row', se.grid_row,
+                   'grid_col', se.grid_col
+                 ) order by se.grid_row, se.grid_col), '[]'::json)
+            from ??.seat se
+           where se.screen_uuid = m.screen_uuid
+        ),
+        'scheduled_at', ?::timestamptz
+      )
+    from (
+      select gen_random_uuid() as message_id, s.*
+      from ??.show s
+      where s.status = ?
+        and s.starts_at > ?
+        and not exists (
+          select 1 from ??.outbox_message o
+          where o.type = ? and o.body ->> 'show_uuid' = s.uuid::text
+        )
+    ) m
+    `,
+    [
+      schema,
+      CATALOG_MANAGEMENT_EXCHANGE,
+      CATALOG_MANAGEMENT_ROUTING_KEY,
+      SHOW_SCHEDULED,
+      JSON.stringify(headers),
+      SHOW_SCHEDULED,
+      app_id,
+      JSON.stringify(headers),
+      now,
+      schema,
+      schema,
+      now,
+      schema,
+      showStatusType.convertToDatabaseValue(ShowStatus.SCHEDULED),
+      now,
+      schema,
+      SHOW_SCHEDULED,
+    ],
+  );
 }

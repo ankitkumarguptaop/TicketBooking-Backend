@@ -37,9 +37,10 @@ export class ShowSeatRepository extends EntityRepository<ShowSeat> {
   }
 
   /**
-   * Copies a show's seats in from the catalog the first time the show is
-   * looked at (stand-in for consuming ShowScheduled). The unique
-   * (show_uuid, seat_uuid) makes a second or concurrent call a no-op.
+   * Puts a show's seats on sale: from ShowScheduled (CreateShowSeatsProcessor),
+   * or, as a fallback, from the catalog port the first time the show is
+   * looked at. The unique (show_uuid, seat_uuid) makes a second or
+   * concurrent call a no-op.
    */
   async ensureForShow(show_uuid: string, seeds: ShowSeatSeed[]): Promise<void> {
     if (!seeds.length) return;
@@ -75,6 +76,42 @@ export class ShowSeatRepository extends EntityRepository<ShowSeat> {
       {
         status: ShowSeatStatus.HELD,
         booking_uuid: booking.uuid,
+        version: raw('version + 1'),
+        updated_at: now,
+      },
+    );
+  }
+
+  /**
+   * The show was cancelled: every free seat leaves the sale for good.
+   * Held and booked seats stay with their booking until that booking is
+   * settled (withdrawForBooking). A hold racing this UPDATE either commits
+   * first (its booking is then found and settled) or finds the seat
+   * withdrawn and rolls back.
+   */
+  async withdrawAvailable(show_uuid: string, now: Date): Promise<number> {
+    return this.em.nativeUpdate(
+      ShowSeat,
+      { show_uuid, status: ShowSeatStatus.AVAILABLE },
+      {
+        status: ShowSeatStatus.WITHDRAWN,
+        version: raw('version + 1'),
+        updated_at: now,
+      },
+    );
+  }
+
+  /** The booking was settled because its show was cancelled: its seats are withdrawn. */
+  async withdrawForBooking(booking: Booking, now: Date): Promise<void> {
+    await this.em.nativeUpdate(
+      ShowSeat,
+      {
+        booking_uuid: booking.uuid,
+        status: { $in: [ShowSeatStatus.HELD, ShowSeatStatus.BOOKED] },
+      },
+      {
+        status: ShowSeatStatus.WITHDRAWN,
+        booking_uuid: null,
         version: raw('version + 1'),
         updated_at: now,
       },

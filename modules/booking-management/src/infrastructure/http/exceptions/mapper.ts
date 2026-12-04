@@ -10,6 +10,7 @@ import {
   InvalidBookingTransition,
   SeatCountOutOfRange,
   SeatsUnavailable,
+  ShowCancellationNotFound,
   ShowNotBookable,
   UnknownSeats,
 } from 'modules/booking-management/src/domain/booking/exceptions/exceptions';
@@ -113,5 +114,17 @@ export class BookingNotCancellableExceptionMapper extends ErrorMapper {
       type_constant: 'BOOKING_NOT_CANCELLABLE',
     });
     return ConflictMapper.mapError(error, extension);
+  }
+}
+
+export class ShowCancellationNotFoundExceptionMapper extends ErrorMapper {
+  constructor() {
+    super(ShowCancellationNotFound);
+  }
+  mapError(error: Error): ProblemDocument {
+    const extension = new ProblemDocumentExtension({
+      type_constant: 'SHOW_CANCELLATION_NOT_FOUND',
+    });
+    return NotFoundMapper.mapError(error, extension);
   }
 }

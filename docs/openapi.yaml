@@ -413,6 +413,34 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/AdminAccessRequest' } }
         '403': { description: INSUFFICIENT_ROLE, $ref: '#/components/responses/Problem' }
 
+  /admin-access-requests/sign-up:
+    post:
+      tags: [Admin access]
+      summary: Public admin sign-up from the admin panel (Figma "Admin / 09 Sign up") — not implemented yet (501)
+      description: >
+        Creates the account and a pending admin-access request in one step.
+        The person cannot sign in to the admin panel until a super admin approves.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [full_name, email, organisation, password]
+              properties:
+                full_name: { type: string, minLength: 1, maxLength: 100 }
+                email: { type: string, format: email, maxLength: 320 }
+                organisation: { type: string, minLength: 2, maxLength: 100, description: Theatre or organisation }
+                password: { type: string, minLength: 12, maxLength: 72 }
+      responses:
+        '202':
+          description: Request received
+          content:
+            application/json:
+              schema: { type: object, properties: { message: { type: string } } }
+        '409': { description: EMAIL_ALREADY_REGISTERED, $ref: '#/components/responses/Problem' }
+        '501': { description: NOT_IMPLEMENTED, $ref: '#/components/responses/Problem' }
+
   /admin-access-requests/mine:
     get:
       tags: [Admin access]
@@ -497,9 +525,13 @@ paths:
   /movies:
     get:
       tags: [Movies]
-      summary: Search movies (public)
+      summary: Search movies (public). Without a signed-in admin only `active` movies are listed.
       parameters:
         - { in: query, name: search, schema: { type: string, maxLength: 100 } }
+        - in: query
+          name: status
+          description: ADMIN only for `draft` and `retired`; the public always gets `active`. Omit (admin) for every status.
+          schema: { $ref: '#/components/schemas/MovieStatus' }
         - { in: query, name: language, schema: { type: string, pattern: '^[a-z]{2}$' } }
         - { in: query, name: genre, schema: { type: string } }
         - { in: query, name: certificate, schema: { $ref: '#/components/schemas/MovieCertificate' } }
@@ -513,7 +545,7 @@ paths:
               schema: { $ref: '#/components/schemas/MoviePage' }
     post:
       tags: [Movies]
-      summary: Add a movie (ADMIN) — not implemented yet (501)
+      summary: Add a movie (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       requestBody:
         required: true
@@ -522,7 +554,12 @@ paths:
             schema: { $ref: '#/components/schemas/MovieRequest' }
       responses:
         '201': { description: Created }
-        '501': { description: NOT_IMPLEMENTED, $ref: '#/components/responses/Problem' }
+        '201':
+          description: Added
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Movie' }
+        '400': { description: INVALID_MOVIE_TITLE or validation, $ref: '#/components/responses/Problem' }
 
   /movies/{movie_uuid}:
     get:
@@ -538,7 +575,7 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
     patch:
       tags: [Movies]
-      summary: Update a movie (ADMIN) — not implemented yet (501)
+      summary: Update a movie (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/MovieUuid' }]
       requestBody:
@@ -546,15 +583,23 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/MovieRequest' }
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Movie' }
+        '404': { description: MOVIE_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '409': { description: MOVIE_RUNTIME_LOCKED (upcoming shows) / optimistic lock, $ref: '#/components/responses/Problem' }
     delete:
       tags: [Movies]
-      summary: Delete a movie (ADMIN) — not implemented yet (501)
+      summary: Delete a movie (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/MovieUuid' }]
       responses:
         '204': { description: Deleted }
-        '501': { $ref: '#/components/responses/Problem' }
+        '204': { description: Deleted }
+        '404': { description: MOVIE_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '409': { description: MOVIE_HAS_SHOWS, $ref: '#/components/responses/Problem' }
 
   # ---------------------------------------------------------------- Theatres
   /theatres:
@@ -574,7 +619,7 @@ paths:
               schema: { $ref: '#/components/schemas/TheatrePage' }
     post:
       tags: [Theatres]
-      summary: Add a theatre (ADMIN) — not implemented yet (501)
+      summary: Add a theatre (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       requestBody:
         required: true
@@ -582,13 +627,19 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, city, address]
+              required: [name, city, area, address]
               properties:
                 name: { type: string, maxLength: 120 }
                 city: { type: string, maxLength: 80 }
+                area: { type: string, maxLength: 80 }
                 address: { type: string, maxLength: 300 }
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '201':
+          description: Added
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Theatre' }
+        '400': { description: INVALID_THEATRE_DETAILS or validation, $ref: '#/components/responses/Problem' }
 
   /theatres/{theatre_uuid}:
     get:
@@ -604,16 +655,33 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
     patch:
       tags: [Theatres]
-      summary: Update a theatre (ADMIN) — not implemented yet (501)
+      summary: Update a theatre (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/TheatreUuid' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Every field optional. An inactive theatre is hidden from customers and gets no new shows.
+              properties:
+                name: { type: string, maxLength: 120 }
+                city: { type: string, maxLength: 80 }
+                area: { type: string, maxLength: 80 }
+                address: { type: string, maxLength: 300 }
+                status: { $ref: '#/components/schemas/TheatreStatus' }
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Theatre' }
+        '404': { description: THEATRE_NOT_FOUND, $ref: '#/components/responses/Problem' }
 
   /theatres/{theatre_uuid}/screens:
     post:
       tags: [Theatres]
-      summary: Add a screen (ADMIN) — not implemented yet (501)
+      summary: Add a screen (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/TheatreUuid' }]
       requestBody:
@@ -621,16 +689,24 @@ paths:
           application/json:
             schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 50 } } }
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '201':
+          description: Added, with no seats yet
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScreenLayout' }
+        '404': { description: THEATRE_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '409': { description: SCREEN_NAME_TAKEN, $ref: '#/components/responses/Problem' }
 
   /screens/{screen_uuid}:
     delete:
       tags: [Theatres]
-      summary: Delete a screen (ADMIN) — not implemented yet (501)
+      summary: Delete a screen (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/ScreenUuid' }]
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '204': { description: Deleted }
+        '404': { description: SCREEN_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '409': { description: SCREEN_HAS_SHOWS, $ref: '#/components/responses/Problem' }
 
   /screens/{screen_uuid}/layout:
     get:
@@ -646,7 +722,7 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
     put:
       tags: [Theatres]
-      summary: Replace a screen's seat layout (ADMIN) — not implemented yet (501)
+      summary: Replace a screen's seat layout (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/ScreenUuid' }]
       requestBody:
@@ -670,7 +746,14 @@ paths:
                       grid_row: { type: integer, minimum: 0, maximum: 199 }
                       grid_col: { type: integer, minimum: 0, maximum: 199 }
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '200':
+          description: Replaced; seats keeping their row + number keep their uuid
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScreenLayout' }
+        '400': { description: DUPLICATE_SEAT_LABEL / SEAT_POSITION_TAKEN, $ref: '#/components/responses/Problem' }
+        '404': { description: SCREEN_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '409': { description: 'SCREEN_LAYOUT_LOCKED (upcoming shows). To be removed: per the admin design, a layout change applies only to shows scheduled after it, and existing shows keep the seat snapshot they were scheduled with', $ref: '#/components/responses/Problem' }
 
   # ---------------------------------------------------------------- Shows
   /shows:
@@ -693,7 +776,12 @@ paths:
               schema: { $ref: '#/components/schemas/ShowPage' }
     post:
       tags: [Shows]
-      summary: Schedule one show (ADMIN) — not implemented yet (501)
+      summary: Schedule one show (ADMIN)
+      description: >
+        Blocks the screen for the movie's runtime + a 20-minute cleaning gap.
+        Every seat category on the screen needs a price. Publishes
+        `ticket-booking.show_scheduled` with the seat + price snapshot;
+        booking-management puts the seats on sale from it.
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       requestBody:
         content:
@@ -707,29 +795,52 @@ paths:
                 starts_at: { type: string, format: date-time }
                 prices: { type: array, minItems: 1, maxItems: 10, items: { $ref: '#/components/schemas/ShowPriceRequest' } }
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '201':
+          description: Scheduled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Show' }
+        '400': { description: DUPLICATE_SEAT_CATEGORY_PRICE or validation, $ref: '#/components/responses/Problem' }
+        '404': { description: MOVIE_NOT_FOUND / SCREEN_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '409': { description: SHOW_OVERLAPS, $ref: '#/components/responses/Problem' }
+        '422': { description: MOVIE_NOT_SCHEDULABLE / SCREEN_HAS_NO_SEATS / SHOW_STARTS_IN_PAST / MISSING_SEAT_CATEGORY_PRICE, $ref: '#/components/responses/Problem' }
 
   /shows/auto:
     post:
       tags: [Shows]
-      summary: Auto-schedule shows over a date range (ADMIN) — not implemented yet (501)
+      summary: Auto-schedule shows over a date range (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       requestBody:
         content:
           application/json:
             schema:
               type: object
-              required: [movie_uuid, screen_uuid, from_date, to_date, first_show_time, last_show_time, prices]
+              required: [movie_uuid, screen_uuid, from_date, to_date, first_show_time, prices]
               properties:
                 movie_uuid: { type: string, format: uuid }
                 screen_uuid: { type: string, format: uuid }
                 from_date: { type: string, format: date }
                 to_date: { type: string, format: date }
                 first_show_time: { type: string, example: '09:00' }
-                last_show_time: { type: string, example: '22:30' }
+                last_show_time: { type: string, example: '22:30', description: 'Latest start; default 23:30' }
+                cleaning_gap_minutes: { type: integer, minimum: 10, maximum: 60, default: 20, description: 'Admin design "Cleaning gap"; not read yet (the server uses 20)' }
                 prices: { type: array, minItems: 1, maxItems: 10, items: { $ref: '#/components/schemas/ShowPriceRequest' } }
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '201':
+          description: Planned slots back to back (runtime + 20 min cleaning, rounded to 5 min), around existing shows; each is a show with its own ShowScheduled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  shows: { type: array, items: { $ref: '#/components/schemas/Show' } }
+                  skipped:
+                    type: array
+                    items: { type: object, properties: { starts_at: { type: string, format: date-time }, reason: { type: string } } }
+        '400': { description: INVALID_SCHEDULE_RANGE (max 31 days), $ref: '#/components/responses/Problem' }
+        '404': { description: MOVIE_NOT_FOUND / SCREEN_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '422': { description: MOVIE_NOT_SCHEDULABLE / SCREEN_HAS_NO_SEATS / MISSING_SEAT_CATEGORY_PRICE, $ref: '#/components/responses/Problem' }
 
   /shows/{show_uuid}:
     get:
@@ -747,11 +858,52 @@ paths:
   /shows/{show_uuid}/cancel:
     post:
       tags: [Shows]
-      summary: Cancel a show (ADMIN) — not implemented yet (501)
+      summary: Cancel a show (ADMIN)
+      description: >
+        Starts the show-cancellation saga (ADR 011). The show is cancelled at
+        once; booking-management then stops sales, releases unpaid holds and
+        refunds every paid booking in full, asynchronously. Track it with
+        `GET /shows/{show_uuid}/cancellation`.
+      security: [{ accessCookie: [] }, { bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/ShowUuid' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 300 }
+      responses:
+        '202':
+          description: Cancelled; refunds follow
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Show' }
+        '404': { description: SHOW_NOT_FOUND, $ref: '#/components/responses/Problem' }
+        '409': { description: SHOW_ALREADY_CANCELLED / SHOW_NOT_CANCELLABLE (started), $ref: '#/components/responses/Problem' }
+
+  /shows/{show_uuid}/cancellation:
+    get:
+      tags: [Shows]
+      summary: Progress of a show cancellation (ADMIN)
       security: [{ accessCookie: [] }, { bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/ShowUuid' }]
       responses:
-        '501': { $ref: '#/components/responses/Problem' }
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  show_uuid: { type: string, format: uuid }
+                  status: { type: string, enum: [in_progress, completed] }
+                  reason: { type: string, nullable: true }
+                  cancelled_at: { type: string, format: date-time }
+                  affected_bookings: { type: integer }
+                  settled_bookings: { type: integer }
+                  remaining_bookings: { type: integer }
+        '404': { description: SHOW_CANCELLATION_NOT_FOUND, $ref: '#/components/responses/Problem' }
 
   /shows/{show_uuid}/seat-map:
     get:
@@ -1029,7 +1181,11 @@ components:
 
     # catalog
     MovieCertificate: { type: string, enum: [u, ua_7, ua_13, ua_16, a, s] }
+    # Admin panel (Figma "Admin / 02 Movies"): saved as a draft or published; retired movies stay for history.
+    # draft -> active ("Publish") -> retired. A movie can be scheduled only while active.
+    MovieStatus: { type: string, enum: [draft, active, retired] }
     SeatCategory: { type: string, enum: [regular, premium, recliner] }
+    TheatreStatus: { type: string, enum: [active, inactive], description: 'New theatres start active' }
     MovieRequest:
       type: object
       properties:
@@ -1041,6 +1197,9 @@ components:
         certificate: { $ref: '#/components/schemas/MovieCertificate' }
         release_date: { type: string, format: date }
         poster_url: { type: string, format: uri }
+        status:
+          allOf: [{ $ref: '#/components/schemas/MovieStatus' }]
+          description: Default `draft`. `active` ("Publish") needs runtime, language and certificate.
     Movie:
       type: object
       properties:
@@ -1053,6 +1212,11 @@ components:
         certificate: { allOf: [{ $ref: '#/components/schemas/MovieCertificate' }], nullable: true }
         release_date: { type: string, format: date, nullable: true }
         poster_url: { type: string, nullable: true }
+        status: { $ref: '#/components/schemas/MovieStatus' }
+        rating:
+          type: number
+          nullable: true
+          description: Average review rating out of 5 (one decimal); null until the movie has a review (review module).
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     MoviePage:
@@ -1066,7 +1230,9 @@ components:
         uuid: { type: string, format: uuid }
         name: { type: string }
         city: { type: string }
+        area: { type: string, description: 'Neighbourhood shown in the admin list, e.g. Rajajinagar' }
         address: { type: string }
+        status: { $ref: '#/components/schemas/TheatreStatus' }
         screens:
           type: array
           items:
@@ -1075,6 +1241,17 @@ components:
               uuid: { type: string, format: uuid }
               name: { type: string }
               seat_count: { type: integer }
+              seats_by_category:
+                type: object
+                description: Seat count per category; categories with no seats are left out
+                properties:
+                  regular: { type: integer }
+                  premium: { type: integer }
+                  recliner: { type: integer }
+              layout_version:
+                type: integer
+                nullable: true
+                description: Starts at 1 and goes up on every PUT /screens/{uuid}/layout; null before the first layout
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     TheatrePage:
@@ -1149,7 +1326,7 @@ components:
         grid_col: { type: integer }
         price_amount_minor: { type: integer }
         currency: { type: string }
-        status: { type: string, enum: [available, held, booked] }
+        status: { type: string, enum: [available, held, booked, withdrawn], description: withdrawn = the show was cancelled }
     Booking:
       type: object
       properties:

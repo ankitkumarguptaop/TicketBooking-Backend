@@ -20,6 +20,7 @@ export class DispatchMessages extends CommandRunner {
     const schemaMapper = {
       'identity-and-access-management':
         process.env.DB_IDENTITY_AND_ACCESS_MANAGEMENT_SCHEMA,
+      'catalog-management': process.env.DB_CATALOG_MANAGEMENT_SCHEMA,
       'booking-management': process.env.DB_BOOKING_MANAGEMENT_SCHEMA,
     };
 

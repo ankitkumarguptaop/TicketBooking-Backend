@@ -56,3 +56,11 @@ export class BookingNotCancellable extends Error {
     this.name = 'BookingNotCancellable';
   }
 }
+
+/** No cancellation recorded for this show (unknown to booking, or still on sale). */
+export class ShowCancellationNotFound extends Error {
+  constructor() {
+    super('This show has no cancellation');
+    this.name = 'ShowCancellationNotFound';
+  }
+}

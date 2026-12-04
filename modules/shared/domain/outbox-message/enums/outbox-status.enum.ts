@@ -1,4 +1,4 @@
 export enum OutBoxStatus {
-  SENT = 'SENT',
-  PENDING = 'PENDING',
+  SENT = 'sent',
+  PENDING = 'pending',
 }

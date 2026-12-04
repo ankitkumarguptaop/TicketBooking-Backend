@@ -1,18 +1,41 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { Transactional } from '@mikro-orm/core';
 import { CancelShowCommand } from './cancel-show.command';
+import { ShowNotFound } from '../../domain/show/exceptions/exceptions';
+import { ShowRepository } from '../../infrastructure/repositories/show.repository';
+import {
+  ShowReadModel,
+  ShowRecord,
+} from '../../infrastructure/repositories/show.read-model';
+import { CatalogManagementOutboxMessageRepository } from '../../infrastructure/repositories/outbox-message.repository';
 
 /**
- * TODO(developer): show.cancel(reason, now) -> ShowCancelled event (booking refunds its bookings).
- * Shape: load -> call the aggregate -> repository.save() ->
- * outboxMessageRepository.storeOutboxMessages(aggregate.getMessages()),
- * all inside @Transactional() (see identity-and-access-management).
+ * Step 1 of the show-cancellation saga. Only the show changes here; the
+ * ShowCancelled event (same transaction, via the outbox) makes
+ * booking-management stop sales and cancel + refund every booking.
  */
 @Injectable()
 export class CancelShowHandler {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/require-await
-  async handle(command: CancelShowCommand): Promise<unknown> {
-    throw new NotImplementedException(
-      'cancel-show: the catalog domain is not written yet',
-    );
+  constructor(
+    private readonly showRepository: ShowRepository,
+    private readonly showReadModel: ShowReadModel,
+    private readonly outboxMessageRepository: CatalogManagementOutboxMessageRepository,
+  ) {}
+
+  async handle(command: CancelShowCommand): Promise<ShowRecord> {
+    await this.cancel(command);
+
+    return (await this.showReadModel.findByUuid(command.show_uuid))!;
+  }
+
+  @Transactional()
+  private async cancel(command: CancelShowCommand): Promise<void> {
+    const show = await this.showRepository.findByUuid(command.show_uuid);
+    if (!show) throw new ShowNotFound();
+
+    show.cancel(new Date(), command.payload.reason ?? null);
+
+    await this.showRepository.save(show);
+    await this.outboxMessageRepository.storeOutboxMessages(show.getMessages());
   }
 }

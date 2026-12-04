@@ -12,7 +12,8 @@ Core flow to get right: **hold seats → pay → confirm → notify**.
 - NestJS 11, MikroORM 6 (PostgreSQL), npm, Jest, ESLint, Prettier, nest-commander, RabbitMQ (amqplib), Redis, Socket.IO.
 - `identity-and-access-management` is built.
 - `booking-management` is built: seat map, hold, pay (stand-in), release, cancel + refund policy, hold expiry.
-- `catalog-management` has its migrations, seeder, read side (raw SQL read models) and the `ShowCatalog` adapter. Its domain (Movie, Theatre, Screen, Show, ShowScheduler) and repositories are **still to be written by the developer**. Write handlers throw `NotImplementedException`.
+- `catalog-management` is built: Movie, Theatre, Screen (+ seat layout) and Show aggregates with their write handlers (add/update/delete movie, add/update theatre, add/delete screen, set layout, schedule, auto-schedule, cancel show), read side (raw SQL read models), seeder, and the `ShowCatalog` adapter.
+- Show lifecycle across modules (ADR 011): `ShowScheduled` carries the seat + price snapshot → booking's `CreateShowSeatsProcessor` records a `BookableShow` and its `show_seat` rows. `ShowCancelled` → `StopShowSalesProcessor` (withdraw free seats, fan out `CancelBookingForShow` per booking) → `CancelBookingForShowProcessor` (`Booking.cancelForShow`: release hold / full refund / refund top-up). Progress: `GET /shows/:show_uuid/cancellation`.
 - Payment, notification and review modules are not started.
 - Strategy: **modular monolith first** (one NestJS app, strict module boundaries), split into services + gateway in Phase 5. Do not split before the plan calls for it.
 

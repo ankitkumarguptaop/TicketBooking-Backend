@@ -25,9 +25,9 @@ Build one flow deeply — **hold seats → pay → confirm → notify** — as a
 
 | # | Feature | Notes |
 |---|---------|-------|
-| F1 | Authentication | Signup, login, short-lived JWT access token, rotating refresh token in httpOnly cookie, roles `USER` / `ADMIN` / `SUPER_ADMIN` (admins by super-admin approval) |
-| F2 | Movies (catalog) | Admin CRUD. A movie needs runtime, language, certificate before it can be scheduled |
-| F3 | Theatres & screens | Admin CRUD; a screen owns its seat layout |
+| F1 | Authentication | Signup, login, short-lived JWT access token, rotating refresh token in httpOnly cookie, roles `USER` / `ADMIN` / `SUPER_ADMIN` (admins by super-admin approval). Admin panel sign-up: name, work email, theatre/organisation, password (≥ 12) in one public step; reviewed by the super admin before the first sign-in |
+| F2 | Movies (catalog) | Admin CRUD. Status `draft` → `active` (publish) → `retired`; the public sees active movies only. A movie needs runtime, language, certificate to be published, and must be active to be scheduled. Admin list shows the average rating (from reviews, F14) |
+| F3 | Theatres & screens | Admin CRUD; a theatre has a city, area, address and status (`active` / `inactive`; inactive is hidden from customers and gets no new shows); a screen owns its seat layout, with a version that goes up on every change and a seat count per category |
 | F4 | Seat layouts | Seat numbers unique per screen; layout with future shows cannot be deleted; seat categories |
 | F5 | Show scheduling — manual | Admin creates a show on a screen with price per seat category |
 | F6 | Show scheduling — automatic | Admin gives movie, screen, date range, first/last show time; `ShowScheduler` builds slots from runtime + cleaning gap; rejects overlaps |
@@ -49,7 +49,7 @@ Build one flow deeply — **hold seats → pay → confirm → notify** — as a
 | Context | Type | Aggregate roots | Invariants | Events published |
 |---|---|---|---|---|
 | **Identity and access management** | Generic | `UserAccount`, `AuthSession`, `AdminAccessRequest` | Email unique. Only admins reach admin APIs | `UserAccountRegistered`, `SessionRevoked`, `AdminAccessApproved`, … |
-| **Catalog management** | Supporting | `Movie`, `Theatre`, `Screen` (owns seat layout), `Show` | Runtime, language, certificate required before scheduling. Seat numbers unique within a screen. Layout with future shows cannot be deleted. Shows on one screen never overlap (incl. cleaning gap). Show needs a price per seat category | `MovieAdded`, `ScreenLayoutChanged`, `ShowScheduled`, `ShowCancelled` |
+| **Catalog management** | Supporting | `Movie`, `Theatre`, `Screen` (owns seat layout), `Show` | Runtime, language, certificate required before scheduling. Seat numbers unique within a screen. Layout with future shows cannot be deleted; a layout change applies only to shows scheduled after it (existing shows keep their seat snapshot). Auto-schedule takes a cleaning gap (default 20 min). Shows on one screen never overlap (incl. cleaning gap). Show needs a price per seat category | `MovieAdded`, `ScreenLayoutChanged`, `ShowScheduled`, `ShowCancelled` |
 | **Booking management** | **Core** | `Booking`, `ShowSeat` | A seat for a show is sold at most once. Hold ends after 10 min. Booking confirmed only after payment. ≤ 10 seats per booking | `SeatsHeld`, `BookingConfirmed`, `BookingHoldReleased`, `BookingCancelled`, `BookingRejected` |
 | **Payment** | Generic | `Payment` (owns refunds) | Booking charged once. Total refunds ≤ amount paid | `PaymentSucceeded`, `PaymentFailed`, `RefundProcessed` |
 | **Notification** | Generic | none (reacts only) | Each event sends at most one message | — |
@@ -75,8 +75,9 @@ Use: **Show, Screen, Seat, ShowSeat, SeatHold, Booking, Payment, Refund**. Never
 
 ## 4. State machines (enforced in domain layer; illegal transition throws)
 
-- **ShowSeat:** `AVAILABLE → HELD` (select) · `HELD → BOOKED` (payment succeeded) · `HELD → AVAILABLE` (hold expired / payment failed) · `BOOKED → AVAILABLE` (booking cancelled)
-- **Booking:** `PENDING → CONFIRMED` · `PENDING → EXPIRED` · `PENDING → FAILED` · `CONFIRMED → CANCELLED`
+- **Show (catalog):** `SCHEDULED → CANCELLED` (terminal; only before it starts)
+- **ShowSeat:** `AVAILABLE → HELD` (select) · `HELD → BOOKED` (payment succeeded) · `HELD → AVAILABLE` (hold expired / payment failed) · `BOOKED → AVAILABLE` (booking cancelled) · `AVAILABLE | HELD | BOOKED → WITHDRAWN` (show cancelled; terminal)
+- **Booking:** `PENDING → CONFIRMED` · `PENDING → EXPIRED` (also when the show is cancelled before payment) · `PENDING → FAILED` · `CONFIRMED → CANCELLED` (by the owner with RefundPolicy, or by a show cancellation with a full refund)
 - **Payment:** `CREATED → SUCCEEDED | FAILED` · `SUCCEEDED → PARTIALLY_REFUNDED | REFUNDED`
 
 ---

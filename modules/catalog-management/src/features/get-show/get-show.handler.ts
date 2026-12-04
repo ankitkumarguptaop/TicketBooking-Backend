@@ -9,6 +9,7 @@ export class GetShowHandler {
   async handle(query: GetShowQuery) {
     const record = await this.readModel.findByUuid(query.uuid);
 
+
     if (!record) throw new NotFoundException('Show not found');
 
     return record;

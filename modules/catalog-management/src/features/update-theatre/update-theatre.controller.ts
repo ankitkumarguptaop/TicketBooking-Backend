@@ -13,10 +13,15 @@ import { AuthenticationGuard } from 'modules/shared/infrastructure/http/guards/a
 import { RolesGuard } from 'modules/shared/infrastructure/http/guards/roles.guard';
 import { Roles } from 'modules/shared/infrastructure/http/decorators/roles.decorator';
 import { UserRole } from 'modules/shared/domain/authentication/user-role.enum';
+import { ResourceManager } from 'modules/shared/infrastructure/http/transformers/resource-manager';
+import { TheatreTransformer } from '../../infrastructure/http/transformers/theatre.transformer';
 
 @Controller('theatres')
 export class UpdateTheatreController {
-  constructor(private readonly handler: UpdateTheatreHandler) {}
+  constructor(
+    private readonly handler: UpdateTheatreHandler,
+    private readonly resourceManager: ResourceManager,
+  ) {}
 
   @Patch(':theatre_uuid')
   @UseGuards(AuthenticationGuard, RolesGuard)
@@ -26,6 +31,8 @@ export class UpdateTheatreController {
     @Body() body: UpdateTheatreValidator,
   ) {
     const command = new UpdateTheatreCommand(theatre_uuid, body);
-    return this.handler.handle(command);
+    const record = await this.handler.handle(command);
+
+    return this.resourceManager.item(record, new TheatreTransformer());
   }
 }

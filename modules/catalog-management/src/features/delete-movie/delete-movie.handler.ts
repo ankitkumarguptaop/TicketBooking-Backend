@@ -1,18 +1,27 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { Transactional } from '@mikro-orm/core';
 import { DeleteMovieCommand } from './delete-movie.command';
+import { MovieNotFound } from '../../domain/movie/exceptions/exceptions';
+import { MovieRepository } from '../../infrastructure/repositories/movie.repository';
+import { ShowRepository } from '../../infrastructure/repositories/show.repository';
 
-/**
- * TODO(developer): delete a movie that has no shows (the show FK is ON DELETE RESTRICT).
- * Shape: load -> call the aggregate -> repository.save() ->
- * outboxMessageRepository.storeOutboxMessages(aggregate.getMessages()),
- * all inside @Transactional() (see identity-and-access-management).
- */
+/** Only a movie that was never scheduled; show_movie_uuid_foreign (restrict) backs this up. */
 @Injectable()
 export class DeleteMovieHandler {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/require-await
-  async handle(command: DeleteMovieCommand): Promise<unknown> {
-    throw new NotImplementedException(
-      'delete-movie: the catalog domain is not written yet',
+  constructor(
+    private readonly movieRepository: MovieRepository,
+    private readonly showRepository: ShowRepository,
+  ) {}
+
+  @Transactional()
+  async handle(command: DeleteMovieCommand): Promise<void> {
+    const movie = await this.movieRepository.findByUuid(command.movie_uuid);
+    if (!movie) throw new MovieNotFound();
+
+    movie.assertDeletable(
+      await this.showRepository.hasAny({ movie_uuid: movie.uuid }),
     );
+
+    await this.movieRepository.delete(movie);
   }
 }

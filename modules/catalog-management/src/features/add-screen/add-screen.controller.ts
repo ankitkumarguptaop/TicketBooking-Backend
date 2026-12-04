@@ -1,6 +1,8 @@
 import {
   Body,
   Controller,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
@@ -13,12 +15,18 @@ import { AuthenticationGuard } from 'modules/shared/infrastructure/http/guards/a
 import { RolesGuard } from 'modules/shared/infrastructure/http/guards/roles.guard';
 import { Roles } from 'modules/shared/infrastructure/http/decorators/roles.decorator';
 import { UserRole } from 'modules/shared/domain/authentication/user-role.enum';
+import { ResourceManager } from 'modules/shared/infrastructure/http/transformers/resource-manager';
+import { ScreenLayoutTransformer } from '../../infrastructure/http/transformers/screen-layout.transformer';
 
 @Controller('theatres')
 export class AddScreenController {
-  constructor(private readonly handler: AddScreenHandler) {}
+  constructor(
+    private readonly handler: AddScreenHandler,
+    private readonly resourceManager: ResourceManager,
+  ) {}
 
   @Post(':theatre_uuid/screens')
+  @HttpCode(HttpStatus.CREATED)
   @UseGuards(AuthenticationGuard, RolesGuard)
   @Roles(UserRole.ADMIN)
   public async handle(
@@ -26,6 +34,8 @@ export class AddScreenController {
     @Body() body: AddScreenValidator,
   ) {
     const command = new AddScreenCommand(theatre_uuid, body);
-    return this.handler.handle(command);
+    const record = await this.handler.handle(command);
+
+    return this.resourceManager.item(record, new ScreenLayoutTransformer());
   }
 }

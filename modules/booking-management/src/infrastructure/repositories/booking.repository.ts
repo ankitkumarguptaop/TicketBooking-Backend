@@ -58,6 +58,37 @@ export class BookingRepository extends EntityRepository<Booking> {
   }
 
   /**
+   * Bookings a show cancellation still has to settle (Booking.cancelForShow):
+   * unpaid holds, confirmed bookings, and owner-cancelled bookings that were
+   * refunded only in part.
+   */
+  async findUuidsToSettleForShow(show_uuid: string): Promise<string[]> {
+    const bookings = await this.find(
+      {
+        show_uuid,
+        status: {
+          $in: [
+            BookingStatus.PENDING,
+            BookingStatus.CONFIRMED,
+            BookingStatus.CANCELLED,
+          ],
+        },
+      },
+      {
+        fields: ['uuid', 'status', 'total_amount_minor', 'refund_amount_minor'],
+        orderBy: { id: QueryOrder.ASC },
+      },
+    );
+    return bookings
+      .filter(
+        (booking) =>
+          booking.status !== BookingStatus.CANCELLED ||
+          (booking.refund_amount_minor ?? 0) < booking.total_amount_minor,
+      )
+      .map((booking) => booking.uuid);
+  }
+
+  /**
    * "My bookings", newest first; the upcoming tab is soonest show first.
    * Expired (unpaid) holds are noise and only listed when asked for.
    */

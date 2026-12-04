@@ -1,6 +1,7 @@
 import {
   BookingHoldExpiredExceptionMapper,
   BookingNotCancellableExceptionMapper,
+  ShowCancellationNotFoundExceptionMapper,
   BookingNotFoundExceptionMapper,
   InvalidBookingTransitionExceptionMapper,
   SeatCountOutOfRangeExceptionMapper,
@@ -21,6 +22,7 @@ export class BookingManagementRegistryFactory extends BaseMapperRegistryFactory 
       new InvalidBookingTransitionExceptionMapper(),
       new BookingHoldExpiredExceptionMapper(),
       new BookingNotCancellableExceptionMapper(),
+      new ShowCancellationNotFoundExceptionMapper(),
     ];
   }
 }
