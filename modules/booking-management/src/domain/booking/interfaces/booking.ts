@@ -28,3 +28,12 @@ export interface CreateBookingInterface {
   currency: string;
   now: Date;
 }
+
+/** A payment the gateway confirmed (payment-management's PaymentSucceeded). */
+export interface ReceivedPayment {
+  payment_uuid: string;
+  amount_minor: number;
+  currency: string;
+  /** When the money was taken: decides whether it was within the hold. */
+  paid_at: Date;
+}

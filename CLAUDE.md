@@ -11,10 +11,11 @@ Core flow to get right: **hold seats → pay → confirm → notify**.
 ### Current state
 - NestJS 11, MikroORM 6 (PostgreSQL), npm, Jest, ESLint, Prettier, nest-commander, RabbitMQ (amqplib), Redis, Socket.IO.
 - `identity-and-access-management` is built.
-- `booking-management` is built: seat map, hold, pay (stand-in), release, cancel + refund policy, hold expiry.
+- `booking-management` is built: seat map, hold, release, cancel + refund policy, hold expiry, payment settlement (`Booking.settlePayment`).
 - `catalog-management` is built: Movie, Theatre, Screen (+ seat layout) and Show aggregates with their write handlers (add/update/delete movie, add/update theatre, add/delete screen, set layout, schedule, auto-schedule, cancel show), read side (raw SQL read models), seeder, and the `ShowCatalog` adapter.
 - Show lifecycle across modules (ADR 011): `ShowScheduled` carries the seat + price snapshot → booking's `CreateShowSeatsProcessor` records a `BookableShow` and its `show_seat` rows. `ShowCancelled` → `StopShowSalesProcessor` (withdraw free seats, fan out `CancelBookingForShow` per booking) → `CancelBookingForShowProcessor` (`Booking.cancelForShow`: release hold / full refund / refund top-up). Progress: `GET /shows/:show_uuid/cancellation`.
-- Payment, notification and review modules are not started.
+- `payment-management` is built: `Payment` aggregate (owns `Refund`s) behind a `PaymentGateway` port (Stripe test mode), `POST /payments` (idempotent per booking), `GET /payments/:payment_uuid`, `POST /payments/webhooks/stripe` (signature + `processed_gateway_event` dedupe), consumers for `booking_hold_released` (cancel intent), `booking_cancelled` / `booking_refund_increased` / `booking_rejected` (request refund) and `process_refund`, and the `reconcile:payments` CLI. Booking reads nothing from payment; payment reads the booking through the `PayableBookings` port (`shared/infrastructure/payable-booking`). Booking's `SettleBookingPaymentProcessor` turns `PaymentSucceeded` into `Booking.settlePayment` (confirm, or `BookingRejected` -> full refund). The old `POST /bookings/:uuid/pay` stand-in is gone.
+- Notification and review modules are not started.
 - Strategy: **modular monolith first** (one NestJS app, strict module boundaries), split into services + gateway in Phase 5. Do not split before the plan calls for it.
 
 ## Commands
@@ -36,11 +37,12 @@ npm run seed:run -- --contextName=catalog-management
 npm run seed:super-admin
 npm run purge:expired-sessions -- --retention-days 30
 npm run expire:booking-holds
+npm run reconcile:payments                    # ask Stripe about stuck payments/refunds (cron)
 npm run dispatch-messages -- --module <module> --schema <module>   # outbox -> RabbitMQ
 npm run handle-messages -- --module <module> --schema <module>     # RabbitMQ -> inbox -> processors
 ```
 
-`<module>` is `identity-and-access-management`, `catalog-management` or `booking-management`. MikroORM config: `modules/shared/infrastructure/database/config/mikro-orm.config.ts` (one context per module, plus `default` with all entities). CLI commands are registered in `modules/shared/infrastructure/cli-commands/module.map.ts`; message-bus commands in `modules/shared/infrastructure/message-bus/cli-commands/module.map.ts`.
+`<module>` is `identity-and-access-management`, `catalog-management`, `booking-management` or `payment-management`. MikroORM config: `modules/shared/infrastructure/database/config/mikro-orm.config.ts` (one context per module, plus `default` with all entities). CLI commands are registered in `modules/shared/infrastructure/cli-commands/module.map.ts`; message-bus commands in `modules/shared/infrastructure/message-bus/cli-commands/module.map.ts`.
 
 **One table per migration.** Each `Create<Table>` migration creates exactly one table, together with what only that table needs (indexes, constraints). A module's first migration also creates its schema (`create schema if not exists`). Timestamps follow FK order. A later change to a table goes in its own new migration. Never edit or split a migration that has already been applied or committed; add a new one.
 
@@ -65,10 +67,10 @@ When asked to review: point to lines and explain which rule is broken; don't sil
 ## Architecture rules
 
 ### Bounded contexts (modules under `modules/`)
-`identity-and-access-management`, `catalog-management` (movies, theatres, screens + seat layouts, shows), `booking-management` (core); later `payment-management`, `notification`, `review-management`.
+`identity-and-access-management`, `catalog-management` (movies, theatres, screens + seat layouts, shows), `booking-management` (core), `payment-management`; later `notification`, `review-management`.
 A module **must not** import another module's domain, infrastructure or features, or read its tables. `shared/` never imports a module, except the composition points that list modules (`app.module.ts`, the CLI `module.map.ts` files, `http/exceptions/registry.ts`).
 
-**Database:** one PostgreSQL database, **one schema per module**, name from env (`DB_IDENTITY_AND_ACCESS_MANAGEMENT_SCHEMA`, `DB_CATALOG_MANAGEMENT_SCHEMA`, `DB_BOOKING_MANAGEMENT_SCHEMA`). Every `EntitySchema` sets `schema: process.env.DB_<MODULE>_SCHEMA`. No cross-schema joins, foreign keys or queries: reference other contexts by `uuid` only. Cross-context communication goes through events (outbox → RabbitMQ → inbox) or a narrow port (`ShowCatalog` in `shared/infrastructure/show-catalog`, implemented by catalog).
+**Database:** one PostgreSQL database, **one schema per module**, name from env (`DB_IDENTITY_AND_ACCESS_MANAGEMENT_SCHEMA`, `DB_CATALOG_MANAGEMENT_SCHEMA`, `DB_BOOKING_MANAGEMENT_SCHEMA`, `DB_PAYMENT_MANAGEMENT_SCHEMA`). Every `EntitySchema` sets `schema: process.env.DB_<MODULE>_SCHEMA`. No cross-schema joins, foreign keys or queries: reference other contexts by `uuid` only. Cross-context communication goes through events (outbox → RabbitMQ → inbox) or a narrow port (`ShowCatalog` in `shared/infrastructure/show-catalog`, implemented by catalog; `PayableBookings` in `shared/infrastructure/payable-booking`, implemented by booking).
 
 ### Layout inside each module
 ```

@@ -24,6 +24,9 @@ export default (contextName: string): Options => {
     'booking-management': configService.get<string>(
       'DB_BOOKING_MANAGEMENT_SCHEMA',
     ),
+    'payment-management': configService.get<string>(
+      'DB_PAYMENT_MANAGEMENT_SCHEMA',
+    ),
   };
   return {
     driver: PostgreSqlDriver,

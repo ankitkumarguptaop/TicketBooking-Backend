@@ -11,6 +11,7 @@ const ROUTING_KEY = 'ticket-booking.booking-management.events';
 export const BOOKING_MANAGEMENT_EVENT_TYPES = [
   'ticket-booking.seats_held',
   'ticket-booking.booking_confirmed',
+  'ticket-booking.booking_rejected',
   'ticket-booking.booking_cancelled',
   'ticket-booking.booking_refund_increased',
   'ticket-booking.booking_hold_released',

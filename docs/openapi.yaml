@@ -57,8 +57,11 @@ info:
     **UC-6 Book seats.** `GET /shows` → `GET /shows/{show_uuid}/seat-map` (join the
     Socket.IO room with `join-show-room {uuid}` for live `seats-changed` events) →
     `POST /bookings` with an `Idempotency-Key` (holds the seats 10 minutes) →
-    `POST /bookings/{booking_uuid}/pay` → `POST /bookings/{booking_uuid}/cancel`
-    (refund by the policy in `refund_quote`).
+    `POST /payments {booking_uuid}` (Stripe PaymentIntent; confirm it in the browser
+    with the returned `client_secret`) → Stripe calls `POST /payments/webhooks/stripe` →
+    the booking turns `confirmed` (poll `GET /bookings/{booking_uuid}`) →
+    `POST /bookings/{booking_uuid}/cancel` (refund by the policy in `refund_quote`,
+    paid back by the payment module).
 
 servers:
   - url: http://localhost:4000
@@ -73,6 +76,7 @@ tags:
   - name: Theatres
   - name: Shows
   - name: Bookings
+  - name: Payments
 
 paths:
   /health:
@@ -988,20 +992,6 @@ paths:
               schema: { $ref: '#/components/schemas/Booking' }
         '404': { description: BOOKING_NOT_FOUND (also for someone else's booking), $ref: '#/components/responses/Problem' }
 
-  /bookings/{booking_uuid}/pay:
-    post:
-      tags: [Bookings]
-      summary: Stand-in for the payment module; confirms within the hold window
-      security: [{ accessCookie: [] }, { bearerAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/BookingUuid' }]
-      responses:
-        '200':
-          description: Confirmed
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Booking' }
-        '409': { description: 'BOOKING_HOLD_EXPIRED, INVALID_BOOKING_TRANSITION or CONCURRENT_UPDATE', $ref: '#/components/responses/Problem' }
-
   /bookings/{booking_uuid}/release-hold:
     post:
       tags: [Bookings]
@@ -1033,6 +1023,73 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Booking' }
         '409': { description: 'BOOKING_NOT_CANCELLABLE or INVALID_BOOKING_TRANSITION', $ref: '#/components/responses/Problem' }
+
+  /payments:
+    post:
+      tags: [Payments]
+      summary: Start (or resume) paying for my pending booking
+      description: |
+        Idempotent by booking: calling it again returns the same payment and the
+        same Stripe PaymentIntent, so a double click or a retry can't charge twice.
+        The amount comes from the booking, never from the request.
+      security: [{ accessCookie: [] }, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [booking_uuid]
+              properties:
+                booking_uuid: { type: string, format: uuid }
+      responses:
+        '201':
+          description: The payment, and the client secret for Stripe Elements (null once paid)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payment: { $ref: '#/components/schemas/Payment' }
+                  client_secret: { type: string, nullable: true }
+        '400': { description: DTO_VALIDATION, $ref: '#/components/responses/Problem' }
+        '422': { description: 'BOOKING_NOT_PAYABLE (not mine, not pending, or the hold is over)', $ref: '#/components/responses/Problem' }
+        '503': { description: 'PAYMENT_GATEWAY_UNAVAILABLE: retry the same request', $ref: '#/components/responses/Problem' }
+
+  /payments/{payment_uuid}:
+    get:
+      tags: [Payments]
+      summary: One of my payments, with its refunds
+      security: [{ accessCookie: [] }, { bearerAuth: [] }]
+      parameters:
+        - { name: payment_uuid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '404': { description: PAYMENT_NOT_FOUND (also for someone else's payment), $ref: '#/components/responses/Problem' }
+
+  /payments/webhooks/stripe:
+    post:
+      tags: [Payments]
+      summary: Stripe webhook (called by Stripe, not by users)
+      description: |
+        Authenticated by the `Stripe-Signature` header over the raw body. Each event is
+        applied once (processed_gateway_event). Handles payment_intent.succeeded,
+        payment_intent.payment_failed and refund.created / updated / failed; others are
+        acknowledged and ignored.
+      parameters:
+        - { name: Stripe-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Received }
+        '400': { description: INVALID_WEBHOOK_SIGNATURE, $ref: '#/components/responses/Problem' }
 
 components:
   securitySchemes:
@@ -1327,6 +1384,32 @@ components:
         price_amount_minor: { type: integer }
         currency: { type: string }
         status: { type: string, enum: [available, held, booked, withdrawn], description: withdrawn = the show was cancelled }
+    Payment:
+      type: object
+      properties:
+        uuid: { type: string, format: uuid }
+        booking_uuid: { type: string, format: uuid }
+        amount_minor: { type: integer }
+        currency: { type: string, example: INR }
+        status: { type: string, enum: [created, succeeded, cancelled, partially_refunded, refunded] }
+        gateway: { type: string, example: stripe }
+        last_failure_reason: { type: string, nullable: true, description: 'Last declined attempt; the user may retry' }
+        refunded_amount_minor: { type: integer }
+        refunds:
+          type: array
+          items:
+            type: object
+            properties:
+              uuid: { type: string, format: uuid }
+              amount_minor: { type: integer }
+              reason: { type: string, enum: [booking_cancelled, show_cancelled, refund_increased, late_payment] }
+              status: { type: string, enum: [pending, succeeded, failed] }
+              failure_reason: { type: string, nullable: true }
+              processed_at: { type: string, format: date-time, nullable: true }
+              created_at: { type: string, format: date-time }
+        paid_at: { type: string, format: date-time, nullable: true }
+        cancelled_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
     Booking:
       type: object
       properties:

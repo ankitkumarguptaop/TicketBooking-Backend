@@ -1,8 +1,10 @@
 import { HttpAdapterHost, NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { ValidationPipe } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
 import { ValidationError } from 'class-validator';
 import { json, urlencoded } from 'express';
+import type { Request } from 'express';
 import cookieParser from 'cookie-parser';
 import Redis from 'ioredis';
 import { AppModule } from './app.module';
@@ -27,7 +29,15 @@ async function bootstrap() {
     .filter(Boolean);
   app.enableCors({ origin: frontendUrls, credentials: true });
   app.use(cookieParser());
-  app.use(json({ limit: '1mb' }));
+  app.use(
+    json({
+      limit: '1mb',
+      // Webhook signatures cover the exact bytes sent: keep them for that path.
+      verify: (req: RawBodyRequest<Request>, _res, buf: Buffer) => {
+        if (req.url?.startsWith('/payments/webhooks/')) req.rawBody = buf;
+      },
+    }),
+  );
   app.use(urlencoded({ extended: true, limit: '1mb' }));
 
   // Socket.IO across instances: rooms are shared through Redis.

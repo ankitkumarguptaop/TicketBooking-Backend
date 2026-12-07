@@ -17,6 +17,7 @@
     "test:identity-and-access-management": "jest modules/identity-and-access-management --force-exit --detectOpenHandles",
     "test:catalog-management": "jest modules/catalog-management --force-exit --detectOpenHandles",
     "test:booking-management": "jest modules/booking-management --force-exit --detectOpenHandles",
+    "test:payment-management": "jest modules/payment-management --force-exit --detectOpenHandles",
     "test:watch": "jest --watch --detectOpenHandles",
     "test:coverage": "npm run test -- --collectCoverage --ci",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
@@ -30,6 +31,7 @@
     "seed:super-admin": "node dist/shared/infrastructure/cli-commands/command-handler seed:super-admin",
     "purge:expired-sessions": "node dist/shared/infrastructure/cli-commands/command-handler purge:expired-sessions",
     "expire:booking-holds": "node dist/shared/infrastructure/cli-commands/command-handler expire:booking-holds",
+    "reconcile:payments": "node dist/shared/infrastructure/cli-commands/command-handler reconcile:payments",
     "dispatch-messages": "node dist/shared/infrastructure/message-bus/cli-commands/command-handler dispatch-messages",
     "handle-messages": "node dist/shared/infrastructure/message-bus/cli-commands/command-handler handle-messages"
   },
@@ -66,6 +68,7 @@
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "socket.io": "4.8.3",
+    "stripe": "^23.2.0",
     "uuid": "^8.0.0"
   },
   "devDependencies": {

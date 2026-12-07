@@ -25,6 +25,7 @@ export const BookingEntity = new EntitySchema<Booking>({
     theatre_name: { type: 'varchar', length: 200 },
     screen_name: { type: 'varchar', length: 100 },
     status: { type: BookingStatusType },
+    payment_uuid: { type: 'uuid', nullable: true },
     seats: {
       kind: '1:m',
       entity: 'BookingSeat',

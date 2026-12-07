@@ -16,6 +16,10 @@ import { CatalogManagementModule } from './catalog-management/src/catalog-manage
 import { ShowCatalogIntegrationModule } from './catalog-management/src/infrastructure/integration/show-catalog-integration.module';
 import { MikroOrmShowCatalog } from './catalog-management/src/infrastructure/integration/mikro-orm-show-catalog';
 import { BookingManagementModule } from './booking-management/src/booking-management.module';
+import { PayableBookingModule } from 'modules/shared/infrastructure/payable-booking/payable-booking.module';
+import { PayableBookingsIntegrationModule } from './booking-management/src/infrastructure/integration/payable-bookings-integration.module';
+import { MikroOrmPayableBookings } from './booking-management/src/infrastructure/integration/mikro-orm-payable-bookings';
+import { PaymentManagementModule } from './payment-management/src/payment-management.module';
 
 @Module({
   imports: [
@@ -32,9 +36,14 @@ import { BookingManagementModule } from './booking-management/src/booking-manage
       imports: [ShowCatalogIntegrationModule],
       adapter: MikroOrmShowCatalog,
     }),
+    PayableBookingModule.forRoot({
+      imports: [PayableBookingsIntegrationModule],
+      adapter: MikroOrmPayableBookings,
+    }),
     IdentityAndAccessManagementModule,
     CatalogManagementModule,
     BookingManagementModule,
+    PaymentManagementModule,
   ],
   controllers: [AppController],
   providers: [AppHandler],

@@ -8,15 +8,6 @@ import {
   type ShowCatalog,
 } from 'modules/shared/infrastructure/show-catalog/show-catalog.port';
 
-/**
- * Initial load of the live seat map. Seats are normally put on sale by
- * CreateShowSeatsProcessor (ShowScheduled); if that message hasn't been
- * handled yet, the first read copies them in through the catalog port.
- * A cancelled show has no seat map. Live updates then come over Socket.IO
- * ("seats-changed" in room show:<uuid>).
- * A held seat whose hold just ran out stays held here until the expiry
- * sweep frees it.
- */
 @Injectable()
 export class GetSeatMapHandler {
   constructor(

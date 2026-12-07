@@ -6,6 +6,8 @@ import { StopShowSalesProcessorModule } from './stop-show-sales/stop-show-sales.
 import { StopShowSalesProcessor } from './stop-show-sales/stop-show-sales.processor';
 import { CancelBookingForShowProcessorModule } from './cancel-booking-for-show/cancel-booking-for-show.module';
 import { CancelBookingForShowProcessor } from './cancel-booking-for-show/cancel-booking-for-show.processor';
+import { SettleBookingPaymentProcessorModule } from './settle-booking-payment/settle-booking-payment.module';
+import { SettleBookingPaymentProcessor } from './settle-booking-payment/settle-booking-payment.processor';
 
 /** Event / command type -> the processors booking-management runs for it. */
 @Injectable()
@@ -27,6 +29,12 @@ export class BookingManagementSignatureTypesService extends SignatureTypes {
       this.lazyLoader.handle(
         CancelBookingForShowProcessorModule,
         CancelBookingForShowProcessor,
+      ),
+    ],
+    'ticket-booking.payment_succeeded': [
+      this.lazyLoader.handle(
+        SettleBookingPaymentProcessorModule,
+        SettleBookingPaymentProcessor,
       ),
     ],
   };
