@@ -23,9 +23,9 @@ export interface PaymentResponse {
   created_at: Date;
 }
 
-/** POST /payments: client_secret is what Stripe Elements needs to confirm the payment. */
+/** POST /payments: checkout_url is Stripe's hosted payment page for this booking. */
 export interface StartedPaymentResponse {
   payment: PaymentResponse;
   /** null once the payment is no longer waiting for money. */
-  client_secret: string | null;
+  checkout_url: string | null;
 }

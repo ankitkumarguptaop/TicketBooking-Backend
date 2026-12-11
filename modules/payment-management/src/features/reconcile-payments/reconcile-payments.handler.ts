@@ -107,7 +107,7 @@ export class ReconcilePaymentsHandler {
       now.getTime() - payment.created_at.getTime() >= this.abandon_after_ms;
 
     // Stripe was never reached (crash before the intent was made): the user
-    // never got a client secret, so nothing can have been paid.
+    // never got a payment page, so nothing can have been paid.
     if (!payment.gateway_payment_id) {
       if (abandoned) await this.cancelPaymentHandler.settle(uuid, null);
       return;

@@ -10,7 +10,7 @@ export class StartedPaymentTransformer extends Transformer<
   transform(started: StartedPayment): StartedPaymentResponse {
     return {
       payment: new PaymentTransformer().transform(started.payment),
-      client_secret: started.client_secret,
+      checkout_url: started.checkout_url,
     };
   }
 }

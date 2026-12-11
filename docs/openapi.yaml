@@ -57,8 +57,8 @@ info:
     **UC-6 Book seats.** `GET /shows` → `GET /shows/{show_uuid}/seat-map` (join the
     Socket.IO room with `join-show-room {uuid}` for live `seats-changed` events) →
     `POST /bookings` with an `Idempotency-Key` (holds the seats 10 minutes) →
-    `POST /payments {booking_uuid}` (Stripe PaymentIntent; confirm it in the browser
-    with the returned `client_secret`) → Stripe calls `POST /payments/webhooks/stripe` →
+    `POST /payments {booking_uuid}` (a Stripe Checkout Session; send the browser to the
+    returned `checkout_url`) → Stripe calls `POST /payments/webhooks/stripe` →
     the booking turns `confirmed` (poll `GET /bookings/{booking_uuid}`) →
     `POST /bookings/{booking_uuid}/cancel` (refund by the policy in `refund_quote`,
     paid back by the payment module).
@@ -1051,7 +1051,10 @@ paths:
                 type: object
                 properties:
                   payment: { $ref: '#/components/schemas/Payment' }
-                  client_secret: { type: string, nullable: true }
+                  checkout_url:
+                    type: string
+                    nullable: true
+                    description: "Stripe's hosted payment page. Null once the payment is no longer waiting for money."
         '400': { description: DTO_VALIDATION, $ref: '#/components/responses/Problem' }
         '422': { description: 'BOOKING_NOT_PAYABLE (not mine, not pending, or the hold is over)', $ref: '#/components/responses/Problem' }
         '503': { description: 'PAYMENT_GATEWAY_UNAVAILABLE: retry the same request', $ref: '#/components/responses/Problem' }

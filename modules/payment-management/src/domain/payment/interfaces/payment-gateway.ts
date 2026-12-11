@@ -1,6 +1,9 @@
 /**
  * The payment provider, as payment-management sees it. Stripe implements it
- * (infrastructure/gateway); unit tests use a fake. Every call that changes
+ * (infrastructure/gateway) with a hosted Checkout page; unit tests use a fake.
+ * An "intent" here is the gateway's record of one attempt to take the money
+ * (a Stripe Checkout Session); its id is what Payment stores as
+ * gateway_payment_id. Every call that changes
  * something takes an idempotency key, so retrying it can't charge or refund
  * twice.
  */
@@ -11,8 +14,8 @@ export type GatewayIntentStatus =
 
 export interface GatewayIntent {
   gateway_payment_id: string;
-  /** Handed to the browser so Stripe Elements can confirm the payment. Never stored. */
-  client_secret: string | null;
+  /** The gateway's hosted payment page; the browser is sent there. Null once it can't take money. Never stored. */
+  checkout_url: string | null;
   status: GatewayIntentStatus;
   /** When the money was taken, if it was. */
   paid_at: Date | null;
@@ -60,11 +63,13 @@ export interface PaymentGateway {
     currency: string;
     payment_uuid: string;
     booking_uuid: string;
+    /** Pre-filled on the payment page (the receipt goes there). */
+    customer_email: string;
   }): Promise<GatewayIntent>;
 
   retrieveIntent(gateway_payment_id: string): Promise<GatewayIntent>;
 
-  /** Already cancelled: returns it. Already succeeded: returns it as succeeded, doesn't throw. */
+  /** Stops the payment page taking money. Already cancelled: returns it. Already succeeded: returns it as succeeded, doesn't throw. */
   cancelIntent(gateway_payment_id: string): Promise<GatewayIntent>;
 
   createRefund(params: {

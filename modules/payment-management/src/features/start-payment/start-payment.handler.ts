@@ -20,7 +20,7 @@ import { StartPaymentCommand } from './start-payment.command';
 
 export interface StartedPayment {
   payment: Payment;
-  client_secret: string | null;
+  checkout_url: string | null;
 }
 
 /**
@@ -31,7 +31,7 @@ export interface StartedPayment {
  *   1. transaction: find the booking's active payment, or create one (CREATED).
  *      The unique index on payment(booking_uuid) where not cancelled makes
  *      two parallel calls end up with one row.
- *   2. no transaction: ask Stripe for the PaymentIntent, idempotency key =
+ *   2. no transaction: ask Stripe for the Checkout Session, idempotency key =
  *      payment uuid. A crash before step 3 just means the next call gets the
  *      same intent back from Stripe.
  *   3. transaction: remember the intent id on the payment.
@@ -50,8 +50,8 @@ export class StartPaymentHandler {
   async handle(command: StartPaymentCommand): Promise<StartedPayment> {
     let payment = await this.findOrStart(command);
 
-    // Paid already (or refunded): nothing left to confirm in the browser.
-    if (!payment.isOpen()) return { payment, client_secret: null };
+    // Paid already (or refunded): nothing left to pay.
+    if (!payment.isOpen()) return { payment, checkout_url: null };
 
     const intent = payment.gateway_payment_id
       ? await this.gateway.retrieveIntent(payment.gateway_payment_id)
@@ -61,12 +61,13 @@ export class StartPaymentHandler {
           currency: payment.currency,
           payment_uuid: payment.uuid,
           booking_uuid: payment.booking_uuid,
+          customer_email: command.user_email,
         });
 
     payment = await this.attach(payment.uuid, intent);
     return {
       payment,
-      client_secret: payment.isOpen() ? intent.client_secret : null,
+      checkout_url: payment.isOpen() ? intent.checkout_url : null,
     };
   }
 

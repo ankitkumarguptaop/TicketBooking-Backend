@@ -55,7 +55,7 @@ export class Payment {
   currency: string;
   status: PaymentStatus;
   gateway: string;
-  /** Stripe PaymentIntent id, set once the gateway has created it. */
+  /** The gateway's id for this payment (a Stripe Checkout Session; older rows a PaymentIntent), set once it exists. */
   gateway_payment_id: string | null;
   /** Last decline message (card declined, ...): the user may retry. */
   last_failure_reason: string | null;
