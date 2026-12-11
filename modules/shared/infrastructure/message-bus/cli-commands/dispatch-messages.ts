@@ -22,6 +22,7 @@ export class DispatchMessages extends CommandRunner {
         process.env.DB_IDENTITY_AND_ACCESS_MANAGEMENT_SCHEMA,
       'catalog-management': process.env.DB_CATALOG_MANAGEMENT_SCHEMA,
       'booking-management': process.env.DB_BOOKING_MANAGEMENT_SCHEMA,
+      'payment-management': process.env.DB_PAYMENT_MANAGEMENT_SCHEMA,
     };
 
     if (!schemaMapper[schema]) {
